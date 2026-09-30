@@ -29,12 +29,14 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
 
     private final class PublishTask implements Runnable {
         private final ExternalMessageRequest request;
+        private final String sourceLanguage;
         private final CompletableFuture<ExternalPublishResult> result;
-        private PublishTask(ExternalMessageRequest request, CompletableFuture<ExternalPublishResult> result) {
+        private PublishTask(ExternalMessageRequest request, String sourceLanguage, CompletableFuture<ExternalPublishResult> result) {
             this.request = request;
+            this.sourceLanguage = sourceLanguage;
             this.result = result;
         }
-        @Override public void run() { publishOnAdmissionThread(request, result); }
+        @Override public void run() { publishOnAdmissionThread(request, sourceLanguage, result); }
         private void rejectClosed() { result.complete(unavailable("GATEWAY_CLOSED")); }
     }
 
@@ -82,18 +84,24 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
     }
 
     @Override public CompletionStage<ExternalPublishResult> publishExternal(ExternalMessageRequest request) {
+        return publishExternal(request, "");
+    }
+
+    @Override public CompletionStage<ExternalPublishResult> publishExternal(ExternalMessageRequest request, String sourceLanguage) {
         Objects.requireNonNull(request, "request");
+        String locale = validateSourceLanguage(sourceLanguage);
         if (closed.get()) return CompletableFuture.completedFuture(unavailable("GATEWAY_CLOSED"));
         CompletableFuture<ExternalPublishResult> result = new CompletableFuture<>();
         try {
-            admission.execute(new PublishTask(request, result));
+            admission.execute(new PublishTask(request, locale, result));
         } catch (RejectedExecutionException full) {
             result.complete(ExternalPublishResult.rejected(PublishStatus.OVER_CAPACITY, true, "ADMISSION_FULL"));
         }
         return result;
     }
 
-    private synchronized void publishOnAdmissionThread(ExternalMessageRequest request, CompletableFuture<ExternalPublishResult> result) {
+    private synchronized void publishOnAdmissionThread(ExternalMessageRequest request, String sourceLanguage,
+            CompletableFuture<ExternalPublishResult> result) {
         if (closed.get()) {
             result.complete(unavailable("GATEWAY_CLOSED"));
             return;
@@ -146,7 +154,7 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
         pendingPublishes.put(request.identity(), new PendingPublish(logicalId, result));
         CompletionStage<AcceptedMessage> commit;
         try {
-            commit = Objects.requireNonNull(sink.commit(accepted), "delivery sink returned null");
+            commit = Objects.requireNonNull(sink.commit(accepted, sourceLanguage), "delivery sink returned null");
         } catch (RuntimeException failure) {
             completeCommit(request.identity(), accepted, null, failure, result);
             return;
@@ -157,6 +165,15 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
         } catch (RuntimeException failure) {
             completeCommit(request.identity(), accepted, null, failure, result);
         }
+    }
+
+    private static String validateSourceLanguage(String value) {
+        if (value == null || value.isBlank()) return "";
+        String locale = value.strip();
+        if (!locale.matches("(?i)[a-z]{2,8}(?:-[a-z0-9]{1,8})*")) {
+            throw new IllegalArgumentException("invalid source language tag");
+        }
+        return locale;
     }
 
     private synchronized void completeCommit(ExternalMessageIdentity identity, AcceptedMessage accepted,

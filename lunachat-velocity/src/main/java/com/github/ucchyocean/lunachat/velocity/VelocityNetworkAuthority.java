@@ -4,6 +4,7 @@ import com.github.ucchyocean.lunachat.api.AcceptedMessage;
 import com.github.ucchyocean.lunachat.core.InMemoryChannelDirectory;
 import com.github.ucchyocean.lunachat.core.IntegrationRuntime;
 import com.github.ucchyocean.lunachat.core.network.AcceptedMessageCodec;
+import com.github.ucchyocean.lunachat.core.network.RoutedMessageCodec;
 import com.github.ucchyocean.lunachat.core.network.ChannelStateCodec;
 import com.github.ucchyocean.lunachat.core.network.AuthoritySnapshotCodec;
 import com.github.ucchyocean.lunachat.core.network.ChannelCreateCodec;
@@ -48,6 +49,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final InMemoryChannelDirectory directory = new InMemoryChannelDirectory();
     private final SecureFrameCodec secure;
     private final AcceptedMessageCodec messages = new AcceptedMessageCodec();
+    private final RoutedMessageCodec routedMessages = new RoutedMessageCodec();
     private final AuthoritySnapshotCodec channelStates = new AuthoritySnapshotCodec();
     private final ChannelCreateCodec channelCreates = new ChannelCreateCodec();
     private final PrivateMessageCodec privateMessages = new PrivateMessageCodec();
@@ -94,7 +96,16 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             outboxes.put(node, new ReliableOutbox(pendingCapacity, 8, Duration.ofSeconds(1)));
             presenceOutboxes.put(node, new ReliableOutbox(pendingCapacity, 8, Duration.ofSeconds(1)));
         });
-        runtime = IntegrationRuntime.authority(RuntimeRole.NETWORK_AUTHORITY, directory, this::commitExternal,
+        runtime = IntegrationRuntime.authority(RuntimeRole.NETWORK_AUTHORITY, directory,
+                new com.github.ucchyocean.lunachat.core.ExternalDeliverySink() {
+                    @Override public java.util.concurrent.CompletionStage<AcceptedMessage> commit(AcceptedMessage message) {
+                        return commitExternal(message, "");
+                    }
+                    @Override public java.util.concurrent.CompletionStage<AcceptedMessage> commit(
+                            AcceptedMessage message, String sourceLanguage) {
+                        return commitExternal(message, sourceLanguage);
+                    }
+                },
                 Clock.systemUTC(), "velocity", pendingCapacity, receiptCapacity);
     }
 
@@ -259,7 +270,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     logger.debug("Deferred LunaChat message from {} pending catalog synchronization", sourceNode);
                     return;
                 }
-                AcceptedMessage accepted = messages.decode(frame.payload());
+                RoutedMessageCodec.RoutedMessage routed = decodeRoutedMessage(frame.payload());
+                AcceptedMessage accepted = routed.message();
                 if (!frame.logicalMessageId().equals(accepted.messageId()) || !sourceNode.equals(accepted.sourceServerId())) {
                     throw new FrameAuthenticationException("message identity mismatch");
                 }
@@ -271,7 +283,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     runtime.authorityGateway().acceptAsync(accepted).whenComplete((admitted, failure) -> {
                         if (failure == null && Boolean.TRUE.equals(admitted)
                                 && completeLogical(accepted.messageId(), accepted.expiresAt())) {
-                            enqueueForOtherBackends(sourceNode, accepted);
+                            enqueueForOtherBackends(sourceNode, accepted, routed.sourceLanguage());
                             sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.ACK, accepted.messageId(),
                                     new byte[0], Instant.now().plusSeconds(30));
                         } else {
@@ -293,7 +305,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                         : outbox.payload(frame.logicalMessageId(), Instant.now()).orElse(null);
                 if (frame.payload().length == 0) {
                     if (proposedPayload == null) return;
-                    AcceptedMessage proposed = messages.decode(proposedPayload);
+                    AcceptedMessage proposed = decodeRoutedMessage(proposedPayload).message();
                     if (proposed.origin().kind() == com.github.ucchyocean.lunachat.api.OriginKind.EXTERNAL
                             || pendingExternal.containsKey(frame.logicalMessageId())) {
                         throw new FrameAuthenticationException("external acknowledgement payload is required");
@@ -305,7 +317,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 if (!frame.logicalMessageId().equals(acknowledged.messageId())) {
                     throw new FrameAuthenticationException("acknowledgement identity mismatch");
                 }
-                if (proposedPayload != null) validateStableIdentity(messages.decode(proposedPayload), acknowledged);
+                if (proposedPayload != null) validateStableIdentity(decodeRoutedMessage(proposedPayload).message(), acknowledged);
                 PendingExternal pending = validateExternalAcknowledgement(acknowledged);
                 if (outbox != null) outbox.acknowledge(frame.logicalMessageId());
                 completeExternalAcknowledgement(pending, acknowledged);
@@ -357,7 +369,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private void sendPrivateDelivery(UUID id, SecureFrame requestFrame, PrivateMessageCodec.Request request, UUID target, String targetName, String node) {
         Session session = sessions.get(node); if (session == null) return;
         sendNow(node, session.id(), session.epoch(), FrameType.PRIVATE_DELIVERY, id,
-                privateMessages.encode(new PrivateMessageCodec.Delivery(request.sender(), request.senderName(), target, targetName, request.content())), requestFrame.expiresAt());
+                privateMessages.encode(new PrivateMessageCodec.Delivery(request.sender(), request.senderName(), target,
+                        targetName, request.content(), request.sourceLanguage())), requestFrame.expiresAt());
     }
 
     private void handlePrivateAck(String targetNode, SecureFrame frame) throws IOException, FrameAuthenticationException {
@@ -382,6 +395,10 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     private synchronized CompletableFuture<AcceptedMessage> commitExternal(AcceptedMessage message) {
+        return commitExternal(message, "");
+    }
+
+    private synchronized CompletableFuture<AcceptedMessage> commitExternal(AcceptedMessage message, String sourceLanguage) {
         AcceptedMessage canonical = messages.canonicalize(message);
         CompletableFuture<AcceptedMessage> completion = new CompletableFuture<>();
         PendingExternal pending = new PendingExternal(canonical, completion);
@@ -390,7 +407,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         Instant now = Instant.now();
         for (Map.Entry<String, ReliableOutbox> entry : outboxes.entrySet()) {
             if (isCatalogSynchronized(entry.getKey())
-                    && entry.getValue().offer(canonical.messageId(), messages.encode(canonical), canonical.expiresAt(), now)) committed++;
+                    && entry.getValue().offer(canonical.messageId(), encodeRoutedMessage(canonical, sourceLanguage),
+                            canonical.expiresAt(), now)) committed++;
         }
         if (committed == 0) {
             pendingExternal.remove(canonical.messageId(), pending);
@@ -432,9 +450,9 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         }
     }
 
-    private void enqueueForOtherBackends(String sourceNode, AcceptedMessage message) {
+    private void enqueueForOtherBackends(String sourceNode, AcceptedMessage message, String sourceLanguage) {
         AcceptedMessage canonical = messages.canonicalize(message);
-        byte[] payload = messages.encode(canonical);
+        byte[] payload = encodeRoutedMessage(canonical, sourceLanguage);
         Instant now = Instant.now();
         outboxes.forEach((node, outbox) -> {
             if (!node.equals(sourceNode) && isCatalogSynchronized(node)
@@ -442,6 +460,16 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 logger.warn("Network outbox for {} rejected logical message {}", node, canonical.messageId());
             }
         });
+    }
+
+    private RoutedMessageCodec.RoutedMessage decodeRoutedMessage(byte[] payload) throws IOException {
+        if (protocolVersion < 9) return new RoutedMessageCodec.RoutedMessage(messages.decode(payload), "");
+        return routedMessages.decode(payload);
+    }
+
+    private byte[] encodeRoutedMessage(AcceptedMessage message, String sourceLanguage) {
+        if (protocolVersion < 9) return messages.encode(message);
+        return routedMessages.encode(new RoutedMessageCodec.RoutedMessage(message, sourceLanguage));
     }
 
     void tick() {
@@ -527,7 +555,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     void publishPresence(PresenceCodec.Event event) {
-        // JOIN/QUIT is intentionally Paper-local. Keep the Wire 8 PRESENCE
+        // JOIN/QUIT is intentionally Paper-local. Keep the Wire 9 PRESENCE
         // snapshot for tab completion, but never enqueue a network event that
         // could turn a backend switch into a cross-server MOVE notification.
         logger.debug("Ignored network presence publication: kind={}, player={}", event.kind(), event.player());

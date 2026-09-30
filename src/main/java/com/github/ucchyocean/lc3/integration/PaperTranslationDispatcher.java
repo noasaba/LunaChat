@@ -1,0 +1,313 @@
+package com.github.ucchyocean.lc3.integration;
+
+import com.github.ucchyocean.lc3.LunaChatConfig;
+import com.github.ucchyocean.lc3.member.ChannelMember;
+import com.github.ucchyocean.lc3.util.ClickableFormat;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
+import com.github.ucchyocean.lunachat.core.translation.TranslationRequest;
+import com.github.ucchyocean.lunachat.core.translation.TranslationService;
+import com.github.ucchyocean.lunachat.integration.translation.provider.DeepLTranslationProvider;
+import com.github.ucchyocean.lunachat.integration.translation.provider.GeminiTranslationProvider;
+import com.github.ucchyocean.lunachat.integration.translation.provider.GoogleCloudTranslationProvider;
+import com.github.ucchyocean.lunachat.integration.translation.provider.OpenAiCompatibleTranslationProvider;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Collection;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.TreeMap;
+import java.util.logging.Logger;
+
+/** Paper-local recipient locale lookup and translated delivery. */
+final class PaperTranslationDispatcher implements AutoCloseable {
+    private static final AtomicInteger PENDING_DELIVERIES = new AtomicInteger();
+    private static final ConcurrentHashMap<java.util.UUID, DeliveryQueue> DELIVERY_QUEUES = new ConcurrentHashMap<>();
+    private final LunaChatConfig config;
+    private final TranslationService service;
+    private final TranslationProfile profile;
+
+    private static final class DeliveryQueue {
+        private long issued;
+        private long next;
+        private final TreeMap<Long, Runnable> ready = new TreeMap<>();
+    }
+
+    private static final class DeliverySlot {
+        private final Player recipient;
+        private final DeliveryQueue queue;
+        private final long sequence;
+        private final boolean ordered;
+        private boolean completed;
+
+        private DeliverySlot(Player recipient, DeliveryQueue queue, long sequence, boolean ordered) {
+            this.recipient = recipient;
+            this.queue = queue;
+            this.sequence = sequence;
+            this.ordered = ordered;
+        }
+
+        void complete(Runnable action) {
+            if (!ordered) {
+                schedule(recipient, action, 0);
+                return;
+            }
+            java.util.ArrayList<Runnable> readyNow = new java.util.ArrayList<>();
+            synchronized (queue) {
+                if (completed) return;
+                completed = true;
+                queue.ready.put(sequence, action);
+                while (queue.ready.containsKey(queue.next)) readyNow.add(queue.ready.remove(queue.next++));
+            }
+            if (!readyNow.isEmpty()) {
+                scheduleBatch(recipient, readyNow);
+            }
+        }
+    }
+
+    private PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile) {
+        this.config = config;
+        this.service = service;
+        this.profile = profile;
+    }
+
+    static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger) {
+        if (!config.isTranslationEnabled()) return null;
+        String providerId = config.getTranslationProvider();
+        Duration timeout = Duration.ofMillis(config.getTranslationTimeoutMillis());
+        HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build();
+        String model;
+        com.github.ucchyocean.lunachat.core.translation.TranslationProvider provider;
+        try {
+            switch (providerId) {
+                case "deepl" -> {
+                    String key = environment(config.getTranslationDeepLKeyEnv());
+                    if (key.isBlank()) return unavailable(logger, providerId);
+                    boolean free = key.endsWith(":fx");
+                    provider = new DeepLTranslationProvider(client, key, free, timeout);
+                    model = free ? "deepl-free" : "deepl-pro";
+                }
+                case "google", "google-cloud" -> {
+                    String key = environment(config.getTranslationGoogleKeyEnv());
+                    if (key.isBlank()) return unavailable(logger, providerId);
+                    provider = new GoogleCloudTranslationProvider(client, key, timeout);
+                    model = "cloud-translation-v2";
+                }
+                case "openai" -> {
+                    String key = environment(config.getTranslationOpenAiKeyEnv());
+                    if (key.isBlank()) return unavailable(logger, providerId);
+                    model = config.getTranslationOpenAiModel();
+                    provider = OpenAiCompatibleTranslationProvider.openAi(client, key, model, timeout);
+                }
+                case "gemini" -> {
+                    String key = environment(config.getTranslationGeminiKeyEnv());
+                    if (key.isBlank()) return unavailable(logger, providerId);
+                    model = config.getTranslationGeminiModel();
+                    provider = new GeminiTranslationProvider(client, key, model, timeout);
+                }
+                case "deepseek" -> {
+                    String key = environment(config.getTranslationDeepSeekKeyEnv());
+                    if (key.isBlank()) return unavailable(logger, providerId);
+                    model = config.getTranslationDeepSeekModel();
+                    provider = OpenAiCompatibleTranslationProvider.deepSeek(client, key, model, timeout);
+                }
+                case "ollama" -> {
+                    model = config.getTranslationOllamaModel();
+                    if (model.isBlank()) return unavailable(logger, providerId);
+                    provider = OpenAiCompatibleTranslationProvider.ollama(client,
+                            config.getTranslationOllamaBaseUrl(), model, timeout);
+                }
+                case "openai-compatible" -> {
+                    if (config.getTranslationCompatibleBaseUrl().isBlank()
+                            || config.getTranslationCompatibleModel().isBlank()) return unavailable(logger, providerId);
+                    model = config.getTranslationCompatibleModel();
+                    provider = new OpenAiCompatibleTranslationProvider(client,
+                            URI.create(config.getTranslationCompatibleBaseUrl()),
+                            environment(config.getTranslationCompatibleKeyEnv()), model, Map.of(), timeout);
+                }
+                default -> {
+                    logger.warning("LunaChat translation is enabled but provider is unknown; messages remain untranslated.");
+                    return null;
+                }
+            }
+            int cacheSize = config.isTranslationCacheEnabled() ? config.getTranslationCacheMaximumSize() : 0;
+            TranslationService.Config serviceConfig = new TranslationService.Config(cacheSize,
+                    Duration.ofMillis(config.getTranslationCacheExpireMillis()), timeout,
+                    config.getTranslationThreads(), config.getTranslationQueueCapacity(),
+                    config.getTranslationMaximumConcurrentRequests(), 120, 5, Duration.ofSeconds(30));
+            logger.info("LunaChat translation enabled: provider=" + providerId + " (credentials "
+                    + (requiresCredential(providerId) ? "configured" : "not required") + ")");
+            return new PaperTranslationDispatcher(config, new TranslationService(provider, serviceConfig),
+                    new TranslationProfile(providerId, model, "lunachat-translation-v1"));
+        } catch (RuntimeException invalid) {
+            logger.warning("LunaChat translation could not initialize; messages remain untranslated ("
+                    + invalid.getClass().getSimpleName() + ").");
+            return null;
+        }
+    }
+
+    private static boolean requiresCredential(String provider) { return !provider.equals("ollama"); }
+
+    private static PaperTranslationDispatcher unavailable(Logger logger, String provider) {
+        logger.warning("LunaChat translation provider " + provider + " has no configured API key; messages remain untranslated.");
+        return null;
+    }
+
+    private static String environment(String name) {
+        if (name == null || name.isBlank()) return "";
+        String value = System.getenv(name.strip());
+        return value == null ? "" : value.strip();
+    }
+
+    /**
+     * Delivers a translated body per recipient. Returns false only when the
+     * optional feature is inactive, allowing the legacy loop to run untouched.
+     */
+    boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format) {
+        if (service == null) return false;
+        LanguageTag source = LanguageTag.fromMinecraftLocale(sourceLocale).orElse(null);
+        if (body.length() > config.getTranslationMaximumMessageLength()) return false;
+        for (ChannelMember member : recipients) {
+            if (!(member instanceof com.github.ucchyocean.lc3.member.ChannelMemberBukkit bukkit)
+                    || bukkit.getPlayer() == null) continue;
+            Player recipient = bukkit.getPlayer();
+            DeliverySlot slot = reserve(recipient);
+            LanguageTag target = LanguageTag.fromMinecraftLocale(recipient.getLocale()).orElse(null);
+            if (source == null || target == null || source.equals(target)) {
+                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+                continue;
+            }
+            if (!slot.ordered) {
+                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+                continue;
+            }
+            try {
+                service.translate(new TranslationRequest(body, source, target, profile)).whenComplete((translation, failure) -> {
+                    String translated = failure == null && translation != null ? translation.text() : body;
+                    slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, translated, format)));
+                });
+            } catch (RuntimeException failed) {
+                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+            }
+        }
+        return true;
+    }
+
+    boolean dispatchNormal(String sourceLocale, String body, Collection<Player> recipients,
+            String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
+        if (service == null) return false;
+        LanguageTag source = LanguageTag.fromMinecraftLocale(sourceLocale).orElse(null);
+        if (body.length() > config.getTranslationMaximumMessageLength()) return false;
+        for (Player recipient : recipients) {
+            DeliverySlot slot = reserve(recipient);
+            LanguageTag target = LanguageTag.fromMinecraftLocale(recipient.getLocale()).orElse(null);
+            if (source == null || target == null || source.equals(target)) {
+                String rendered = compose(body, japanizeTemplate, japanizeText);
+                slot.complete(() -> sendIfConnected(recipient,
+                        () -> sendNormal(recipient, rendered, format, displayName, clickable)));
+                continue;
+            }
+            if (!slot.ordered) {
+                String rendered = compose(body, japanizeTemplate, japanizeText);
+                slot.complete(() -> sendIfConnected(recipient,
+                        () -> sendNormal(recipient, rendered, format, displayName, clickable)));
+                continue;
+            }
+            try {
+                service.translate(new TranslationRequest(body, source, target, profile)).whenComplete((result, failure) -> {
+                    String translated = compose(failure == null && result != null ? result.text() : body,
+                            japanizeTemplate, japanizeText);
+                    slot.complete(() -> sendIfConnected(recipient,
+                            () -> sendNormal(recipient, translated, format, displayName, clickable)));
+                });
+            } catch (RuntimeException failed) {
+                String original = compose(body, japanizeTemplate, japanizeText);
+                slot.complete(() -> sendIfConnected(recipient,
+                        () -> sendNormal(recipient, original, format, displayName, clickable)));
+            }
+        }
+        return true;
+    }
+
+    private static String compose(String body, String japanizeTemplate, String japanizeText) {
+        if (japanizeTemplate == null || japanizeText == null) return body;
+        return japanizeTemplate.replace("%msg", body).replace("%japanize", japanizeText);
+    }
+
+    private static DeliverySlot reserve(Player recipient) {
+        if (PENDING_DELIVERIES.incrementAndGet() > 128) {
+            PENDING_DELIVERIES.decrementAndGet();
+            return new DeliverySlot(recipient, null, -1, false);
+        }
+        DeliveryQueue queue = DELIVERY_QUEUES.computeIfAbsent(recipient.getUniqueId(), ignored -> new DeliveryQueue());
+        synchronized (queue) {
+            return new DeliverySlot(recipient, queue, queue.issued++, true);
+        }
+    }
+
+    private static void sendIfConnected(Player recipient, Runnable action) {
+        if (Bukkit.getPlayer(recipient.getUniqueId()) == recipient && recipient.isOnline()) action.run();
+    }
+
+    private static void schedule(Player recipient, Runnable action, int counted) {
+        try {
+            Bukkit.getScheduler().runTask(com.github.ucchyocean.lc3.LunaChatBukkit.getInstance(), () -> {
+                try { action.run(); }
+                finally { if (counted > 0) PENDING_DELIVERIES.addAndGet(-counted); }
+            });
+        } catch (RuntimeException stopped) {
+            if (counted > 0) PENDING_DELIVERIES.addAndGet(-counted);
+        }
+    }
+
+    private static void scheduleBatch(Player recipient, java.util.List<Runnable> actions) {
+        try {
+            Bukkit.getScheduler().runTask(com.github.ucchyocean.lc3.LunaChatBukkit.getInstance(), () -> {
+                for (Runnable action : actions) {
+                    try { action.run(); } catch (RuntimeException ignored) {}
+                    finally { PENDING_DELIVERIES.decrementAndGet(); }
+                }
+            });
+        } catch (RuntimeException stopped) {
+            PENDING_DELIVERIES.addAndGet(-actions.size());
+        }
+    }
+
+    public static void disconnected(java.util.UUID player) { DELIVERY_QUEUES.remove(player); }
+
+    private static void sendNormal(Player recipient, String body, String format, String displayName, boolean clickable) {
+        if (format == null || format.isBlank()) {
+            recipient.sendMessage(body);
+        } else if (clickable) {
+            ClickableFormat rendered = ClickableFormat.makeFormat(format, null);
+            rendered.replace("%msg", body);
+            rendered.replace("%displayName", displayName);
+            rendered.replace("%username", displayName);
+            recipient.spigot().sendMessage(rendered.makeTextComponent());
+        } else {
+            try {
+                recipient.sendMessage(String.format(java.util.Locale.ROOT, format, displayName, body));
+            } catch (RuntimeException invalidFormat) {
+                recipient.sendMessage(displayName + ": " + body);
+            }
+        }
+    }
+
+    private static void send(Player recipient, String body, String format) {
+        if (format == null) {
+            recipient.sendMessage(body);
+            return;
+        }
+        ClickableFormat rendered = ClickableFormat.makeFormat(format, null);
+        rendered.replace("%msg", body);
+        recipient.spigot().sendMessage(rendered.makeTextComponent());
+    }
+
+    @Override public void close() { if (service != null) service.close(); }
+}

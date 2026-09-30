@@ -81,6 +81,31 @@ public class LunaChatConfig {
     private String integrationSharePass;
     private String integrationSharedSecret;
 
+    /** Optional player-locale chat translation settings. */
+    private boolean translationEnabled;
+    private String translationProvider;
+    private int translationTimeoutMillis;
+    private int translationMaximumMessageLength;
+    private int translationThreads;
+    private int translationQueueCapacity;
+    private int translationMaximumConcurrentRequests;
+    private boolean translationCacheEnabled;
+    private int translationCacheMaximumSize;
+    private long translationCacheExpireMillis;
+    private String translationDeepLKeyEnv;
+    private String translationGoogleKeyEnv;
+    private String translationOpenAiKeyEnv;
+    private String translationOpenAiModel;
+    private String translationGeminiKeyEnv;
+    private String translationGeminiModel;
+    private String translationDeepSeekKeyEnv;
+    private String translationDeepSeekModel;
+    private String translationOllamaBaseUrl;
+    private String translationOllamaModel;
+    private String translationCompatibleBaseUrl;
+    private String translationCompatibleKeyEnv;
+    private String translationCompatibleModel;
+
     /** OPの画面に、全チャンネルの発言内容を表示するかどうか */
     private boolean opListenAllChannel;
 
@@ -245,6 +270,32 @@ public class LunaChatConfig {
         integrationMaxPending = Math.max(1, config.getInt("integration.maxPending", 256));
         integrationDedupCapacity = Math.max(1, config.getInt("integration.dedupCapacity", 4096));
         integrationSharedSecret = config.getString("integration.sharedSecret", "").trim();
+
+        translationEnabled = config.getBoolean("translation.enabled", false);
+        translationProvider = config.getString("translation.provider", "openai-compatible").trim().toLowerCase();
+        translationTimeoutMillis = bounded(config.getInt("translation.timeout-millis", 2000), 100, 30000);
+        translationMaximumMessageLength = bounded(config.getInt("translation.maximum-message-length", 512), 1, 4096);
+        translationThreads = bounded(config.getInt("translation.executor.threads", 4), 1, 32);
+        translationQueueCapacity = bounded(config.getInt("translation.executor.queue-capacity", 128), 1, 4096);
+        translationMaximumConcurrentRequests = bounded(
+                config.getInt("translation.executor.maximum-concurrent-requests", 4), 1, 64);
+        translationCacheEnabled = config.getBoolean("translation.cache.enabled", true);
+        translationCacheMaximumSize = bounded(config.getInt("translation.cache.maximum-size", 10000), 1, 1000000);
+        translationCacheExpireMillis = durationMillis(config.getString("translation.cache.expire-after-access", "24h"),
+                24L * 60 * 60 * 1000);
+        translationDeepLKeyEnv = config.getString("translation.providers.deepl.api-key-env", "DEEPL_AUTH_KEY");
+        translationGoogleKeyEnv = config.getString("translation.providers.google.api-key-env", "GOOGLE_TRANSLATE_API_KEY");
+        translationOpenAiKeyEnv = config.getString("translation.providers.openai.api-key-env", "OPENAI_API_KEY");
+        translationOpenAiModel = config.getString("translation.providers.openai.model", "gpt-4o-mini");
+        translationGeminiKeyEnv = config.getString("translation.providers.gemini.api-key-env", "GEMINI_API_KEY");
+        translationGeminiModel = config.getString("translation.providers.gemini.model", "gemini-2.0-flash");
+        translationDeepSeekKeyEnv = config.getString("translation.providers.deepseek.api-key-env", "DEEPSEEK_API_KEY");
+        translationDeepSeekModel = config.getString("translation.providers.deepseek.model", "deepseek-chat");
+        translationOllamaBaseUrl = config.getString("translation.providers.ollama.base-url", "http://127.0.0.1:11434");
+        translationOllamaModel = config.getString("translation.providers.ollama.model", "");
+        translationCompatibleBaseUrl = config.getString("translation.providers.openai-compatible.base-url", "");
+        translationCompatibleKeyEnv = config.getString("translation.providers.openai-compatible.api-key-env", "");
+        translationCompatibleModel = config.getString("translation.providers.openai-compatible.model", "");
 
         opListenAllChannel = config.getBoolean("opListenAllChannel", false);
 
@@ -478,6 +529,47 @@ public class LunaChatConfig {
     public int getIntegrationDedupCapacity() { return integrationDedupCapacity; }
     public String getIntegrationSharePass() { return integrationSharePass; }
     public String getIntegrationSharedSecret() { return integrationSharedSecret; }
+
+    private static int bounded(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static long durationMillis(String value, long fallback) {
+        try {
+            String normalized = value.trim().toLowerCase();
+            if (normalized.endsWith("ms")) return Math.max(1, Long.parseLong(normalized.substring(0, normalized.length() - 2)));
+            if (normalized.endsWith("s")) return Math.max(1, Long.parseLong(normalized.substring(0, normalized.length() - 1)) * 1000);
+            if (normalized.endsWith("m")) return Math.max(1, Long.parseLong(normalized.substring(0, normalized.length() - 1)) * 60_000);
+            if (normalized.endsWith("h")) return Math.max(1, Long.parseLong(normalized.substring(0, normalized.length() - 1)) * 3_600_000);
+            return Math.max(1, Long.parseLong(normalized));
+        } catch (RuntimeException invalid) {
+            return fallback;
+        }
+    }
+
+    public boolean isTranslationEnabled() { return translationEnabled; }
+    public String getTranslationProvider() { return translationProvider; }
+    public int getTranslationTimeoutMillis() { return translationTimeoutMillis; }
+    public int getTranslationMaximumMessageLength() { return translationMaximumMessageLength; }
+    public int getTranslationThreads() { return translationThreads; }
+    public int getTranslationQueueCapacity() { return translationQueueCapacity; }
+    public int getTranslationMaximumConcurrentRequests() { return translationMaximumConcurrentRequests; }
+    public boolean isTranslationCacheEnabled() { return translationCacheEnabled; }
+    public int getTranslationCacheMaximumSize() { return translationCacheMaximumSize; }
+    public long getTranslationCacheExpireMillis() { return translationCacheExpireMillis; }
+    public String getTranslationDeepLKeyEnv() { return translationDeepLKeyEnv; }
+    public String getTranslationGoogleKeyEnv() { return translationGoogleKeyEnv; }
+    public String getTranslationOpenAiKeyEnv() { return translationOpenAiKeyEnv; }
+    public String getTranslationOpenAiModel() { return translationOpenAiModel; }
+    public String getTranslationGeminiKeyEnv() { return translationGeminiKeyEnv; }
+    public String getTranslationGeminiModel() { return translationGeminiModel; }
+    public String getTranslationDeepSeekKeyEnv() { return translationDeepSeekKeyEnv; }
+    public String getTranslationDeepSeekModel() { return translationDeepSeekModel; }
+    public String getTranslationOllamaBaseUrl() { return translationOllamaBaseUrl; }
+    public String getTranslationOllamaModel() { return translationOllamaModel; }
+    public String getTranslationCompatibleBaseUrl() { return translationCompatibleBaseUrl; }
+    public String getTranslationCompatibleKeyEnv() { return translationCompatibleKeyEnv; }
+    public String getTranslationCompatibleModel() { return translationCompatibleModel; }
 
     /**
      * NGワード

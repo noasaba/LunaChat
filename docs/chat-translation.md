@@ -1,0 +1,72 @@
+# Optional chat translation
+
+LunaChat 4.0.22 adds optional per-recipient translation on Paper. It is disabled
+by default. When disabled, LunaChat does not create a provider, HTTP client,
+translation executor, or cache. Translation is fail-open: provider errors,
+timeouts, rate limits, unsupported locales, and overload leave the original body
+visible.
+
+## Setup
+
+Set `translation.enabled: true` in each Paper `config.yml`, choose one provider,
+and configure its model/base URL as applicable. API credentials are read from
+the configured environment-variable name. They are never printed or included
+in provider error diagnostics. For example, an OpenAI-compatible endpoint uses:
+
+```yaml
+translation:
+  enabled: true
+  provider: openai-compatible
+  providers:
+    openai-compatible:
+      base-url: https://api.openai.com/v1
+      api-key-env: OPENAI_API_KEY
+      model: gpt-4o-mini
+```
+
+Available providers are `deepl`, `google`, `openai`, `gemini`, `deepseek`,
+`ollama`, and `openai-compatible`. OpenAI, DeepSeek, and Ollama share one
+OpenAI-compatible adapter. Ollama needs no API key. Google uses the Cloud
+Translation Basic v2 API-key REST endpoint; service-account OAuth is not part
+of this initial adapter. Configure keys in the service environment before
+starting Paper. Do not put keys in shared configuration or logs.
+
+The implementation uses JDK `HttpClient` and the Gson dependency already
+shaded by LunaChat. The official provider SDKs and LangChain4j would add larger
+transitive dependency sets/class-loader surface for this simple translate-text
+operation; direct REST adapters keep Velocity free of translation libraries.
+
+## Behavior and limits
+
+- Only chat body text is submitted; formatting, names, channel labels, errors,
+  system/join/quit messages, and Japanize supplemental lines are excluded.
+- When one-line Japanize is enabled, translation mode sends the translated
+  primary body separately and keeps the Japanize companion as its own
+  untranslated supplementary line.
+- Player source locale is snapshotted when the message is routed; each local
+  Paper recipient's current Minecraft locale selects the target language.
+- Supported Minecraft locale mappings include `ja_jp`, `en_us`/`en_gb`,
+  `ko_kr`, `zh_cn`/`zh_sg`, and `zh_tw`/`zh_hk`. Unsupported locales show the
+  original. Same-language recipients do not invoke a provider.
+- The content cache is bounded to 10,000 entries for 24 hours by default,
+  keyed by normalized content, source/target language, provider, model, and
+  prompt version. NFC, surrounding whitespace, and line endings are normalized;
+  letter case, punctuation, and internal spaces are preserved.
+- Defaults cap messages at 512 characters, use a 2-second provider timeout,
+  four workers/concurrent requests, and a 128-job queue. A bounded global
+  recipient delivery queue preserves each recipient's message order while a
+  translation is pending; after the bounded queue fills, later messages fall
+  back to the original rather than accumulating. No unbounded retry occurs; a
+  rate limiter and short circuit breaker protect provider costs.
+- The four HTTP adapters use asynchronous JDK HTTP; provider SDKs are not
+  loaded on Velocity. Source-language metadata is carried in LCN wire v9,
+  including network private messages. Upgrade Paper and Velocity together.
+- External/Discord messages remain untranslated unless the bridge calls
+  `messages().publishExternal(request, sourceLanguage)` with the mapping's
+  configured BCP-47 language (for example `ja`). The existing one-argument API
+  remains source- and binary-compatible; adapters can adopt the overload
+  independently.
+
+Provider prompts treat chat as untrusted data. URLs, slash commands, and
+namespaced identifiers are temporarily protected and must be restored exactly;
+otherwise the translation is discarded and the original text is used.

@@ -1,7 +1,7 @@
 # LCN2 network protocol
 
 LCN2 is an internal LunaChat protocol, independent of LunaBridge.
-Wire version 8 runs on `lunachat:network_v8` and has separate logical and secure
+Wire version 9 runs on `lunachat:network_v9` and has separate logical and secure
 frame identities.
 
 Each secure frame authenticates protocol, session UUID, startup epoch,
@@ -21,6 +21,14 @@ bounded channel `STATE` acknowledgement after READY. Velocity remains the sole
 catalog owner. A Paper `/lunachat create` is sent as `CHANNEL_CREATE`; Velocity
 persists the canonical ID, broadcasts a new `STATE`, and only then returns a
 successful result to Paper.
+
+`MESSAGE` uses a versioned routed envelope containing the accepted message plus
+the source Minecraft locale snapshotted by the sending Paper. Velocity carries
+that locale unchanged; it performs no translation or provider work. `PRIVATE_REQUEST`
+and `PRIVATE_DELIVERY` also carry the snapshotted locale for remote `/tell` and
+`/reply`. The v9 payload additions are not compatible with v8; install matching
+Paper and Velocity artifacts together. Channel separation prevents old peers
+from interpreting the new payload layout.
 
 `MESSAGE` is ACKed by logical ID. Velocity deduplicates before observer dispatch
 and cross-backend fan-out. The authority selects the canonical final content
@@ -56,8 +64,10 @@ another provider) is absent, explicit HIDDEN is the only Vanish-like state,
 and UNKNOWN means the provider is still synchronizing. UNKNOWN is retried three
 times; if it remains unresolved the notification is withheld from normal users
 and a diagnostic is logged. Presence is not observed or retransmitted by
-LunaBridge. Wire 8 adds the LOGIN reveal event; older wires are incompatible and must not be mixed. A mixed
-deployment is unavailable until every component is upgraded.
+LunaBridge. Earlier wire 8 added the LOGIN reveal event. Current wire 9 adds
+the routed chat source locale described above; older wires are incompatible and
+must not be mixed. A mixed deployment is unavailable until every component is
+upgraded.
 
 Seeing a `PRESENCE` event therefore does not mean that the player became Vanish;
 it only means the network observed JOIN, LOGIN, MOVE, or QUIT. A normal player being

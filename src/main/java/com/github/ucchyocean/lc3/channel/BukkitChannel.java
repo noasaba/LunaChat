@@ -183,7 +183,16 @@ public class BukkitChannel extends Channel {
 
         // 送信する
         String finalContent = message;
-        if ( format != null ) {
+        String sourceLocale = integration == null ? null : integration.currentSourceLocale();
+        if ((sourceLocale == null || sourceLocale.isBlank())
+                && player instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
+            sourceLocale = bukkit.getPlayer().getLocale();
+        }
+        if (integration != null && sourceLocale != null && !sourceLocale.isBlank()
+                && integration.dispatchTranslation(sourceLocale, message, recipients, format)) {
+            if (format != null) message = format.toLegacyText();
+            else message = finalContent;
+        } else if (format != null) {
             format.replace("%msg", message);
             BaseComponent[] comps = format.makeTextComponent();
             for ( ChannelMember p : recipients ) {

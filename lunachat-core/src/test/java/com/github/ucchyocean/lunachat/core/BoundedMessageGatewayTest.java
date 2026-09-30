@@ -168,6 +168,27 @@ class BoundedMessageGatewayTest {
         }
     }
 
+    @Test void explicitExternalSourceLanguageIsPassedToLocaleAwareSink() throws Exception {
+        InMemoryChannelDirectory directory = new InMemoryChannelDirectory(); directory.put(CHANNEL);
+        java.util.concurrent.atomic.AtomicReference<String> locale = new java.util.concurrent.atomic.AtomicReference<>();
+        ExternalDeliverySink sink = new ExternalDeliverySink() {
+            @Override public CompletionStage<AcceptedMessage> commit(AcceptedMessage message) {
+                return CompletableFuture.completedFuture(message);
+            }
+            @Override public CompletionStage<AcceptedMessage> commit(AcceptedMessage message, String sourceLanguage) {
+                locale.set(sourceLanguage);
+                return CompletableFuture.completedFuture(message);
+            }
+        };
+        BoundedMessageGateway gateway = new BoundedMessageGateway(directory, sink,
+                Clock.fixed(NOW, ZoneOffset.UTC), "paper-1", 4, 4);
+        ExternalPublishResult result = gateway.publishExternal(request("localized", NOW), "ja")
+                .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals(PublishStatus.ACCEPTED, result.status());
+        assertEquals("ja", locale.get());
+        gateway.close();
+    }
+
     private static ExternalMessageRequest request(String id, Instant created) {
         return new ExternalMessageRequest(CHANNEL.id(), new ExternalMessageIdentity("lunabridge.discord", id),
                 new MessageAuthor.External("lunabridge.discord", "user", "User"), "hello", created, Duration.ofMinutes(1));

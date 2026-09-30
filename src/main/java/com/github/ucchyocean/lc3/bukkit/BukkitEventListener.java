@@ -145,6 +145,9 @@ public class BukkitEventListener implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
+        com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+        if (integration != null) integration.playerDisconnected(player.getUniqueId());
         String pname = player.getName();
 
         // お互いがオフラインになるPMチャンネルがある場合は
@@ -333,6 +336,9 @@ public class BukkitEventListener implements Listener {
                     event.getPlayer().hasPermission("lunachat.allowcc") ) {
                 message = Utility.replaceColorCodeOutsideUrls(message);
             }
+            String translationBody;
+            String japanizeTemplate = null;
+            String japanizeText = null;
 
             // hideされているプレイヤーを、recipientから抜く
             for ( ChannelMember cp : api.getHidelist(player) ) {
@@ -349,6 +355,7 @@ public class BukkitEventListener implements Listener {
                 skipJapanize = true;
                 message = message.substring(marker.length());
             }
+            translationBody = message;
 
             // 2byteコードを含む、または、半角カタカナのみなら、Japanize変換は行わない
             String kanaTemp = Utility.stripColorCode(message);
@@ -374,6 +381,8 @@ public class BukkitEventListener implements Listener {
                     if ( japanized != null ) {
                         String temp = taskFormat.replace("%msg", message);
                         message = temp.replace("%japanize", japanized);
+                        japanizeTemplate = taskFormat;
+                        japanizeText = japanized;
                     }
 
                 } else {
@@ -404,13 +413,20 @@ public class BukkitEventListener implements Listener {
                     format = ClickableFormat.makeFormat(f, ChannelMember.getChannelMember(event.getPlayer()));
                 }
 
-                // 発言内容の送信
+                BaseComponent[] comps;
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+                String sourceLocale = event.getPlayer().getLocale();
+                boolean translated = integration != null
+                        && integration.dispatchNormalTranslation(sourceLocale, translationBody,
+                                event.getRecipients(), format.toString(),
+                                event.getPlayer().getDisplayName(), true, japanizeTemplate, japanizeText);
                 format.replace("%msg", message);
-                BaseComponent[] comps = format.makeTextComponent();
-                for ( Player recipient : event.getRecipients() ) {
-                    ChannelMember cm = ChannelMember.getChannelMember(recipient);
-                    if ( cm != null ) {
-                        cm.sendMessage(comps);
+                comps = format.makeTextComponent();
+                if (!translated) {
+                    for ( Player recipient : event.getRecipients() ) {
+                        ChannelMember cm = ChannelMember.getChannelMember(recipient);
+                        if ( cm != null ) cm.sendMessage(comps);
                     }
                 }
 
@@ -433,8 +449,16 @@ public class BukkitEventListener implements Listener {
                     event.setFormat(Utility.replaceColorCode(f));
                 }
 
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+                boolean translated = integration != null
+                        && integration.dispatchNormalTranslation(event.getPlayer().getLocale(), translationBody,
+                                event.getRecipients(), event.getFormat(),
+                                event.getPlayer().getDisplayName(), false, japanizeTemplate, japanizeText);
+                if (translated) event.setCancelled(true);
+
                 // 発言内容の設定
-                event.setMessage(message);
+                if (!translated) event.setMessage(message);
             }
 
             // ロギング

@@ -124,6 +124,43 @@ integration:
   maxPending: 256
   dedupCapacity: 4096
 
+# Optional per-recipient chat translation. Provider calls run on Paper only.
+# API keys are read from the named environment variables and are never logged.
+translation:
+  enabled: false
+  provider: openai-compatible # deepl, google, openai, gemini, deepseek, ollama, openai-compatible
+  timeout-millis: 2000
+  maximum-message-length: 512
+  executor:
+    threads: 4
+    queue-capacity: 128
+    maximum-concurrent-requests: 4
+  cache:
+    enabled: true
+    maximum-size: 10000
+    expire-after-access: 24h
+  providers:
+    deepl:
+      api-key-env: DEEPL_AUTH_KEY
+    google:
+      api-key-env: GOOGLE_TRANSLATE_API_KEY
+    openai:
+      api-key-env: OPENAI_API_KEY
+      model: gpt-4o-mini
+    gemini:
+      api-key-env: GEMINI_API_KEY
+      model: gemini-2.0-flash
+    deepseek:
+      api-key-env: DEEPSEEK_API_KEY
+      model: deepseek-chat
+    ollama:
+      base-url: http://127.0.0.1:11434
+      model: ''
+    openai-compatible:
+      base-url: ''
+      api-key-env: ''
+      model: ''
+
 
 # -------------------- dynmap linkage setting --------------------
 

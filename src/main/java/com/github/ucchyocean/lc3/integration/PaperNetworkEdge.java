@@ -8,6 +8,7 @@ import com.github.ucchyocean.lc3.member.ChannelMember;
 import com.github.ucchyocean.lc3.util.PlayerVisibility;
 import com.github.ucchyocean.lunachat.api.AcceptedMessage;
 import com.github.ucchyocean.lunachat.core.network.AcceptedMessageCodec;
+import com.github.ucchyocean.lunachat.core.network.RoutedMessageCodec;
 import com.github.ucchyocean.lunachat.core.network.FrameAuthenticationException;
 import com.github.ucchyocean.lunachat.core.network.FrameType;
 import com.github.ucchyocean.lunachat.core.network.AuthoritySnapshotCodec;
@@ -49,6 +50,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     private volatile String nodeId = "";
     private final SecureFrameCodec secure;
     private final AcceptedMessageCodec messages = new AcceptedMessageCodec();
+    private final RoutedMessageCodec routedMessages = new RoutedMessageCodec();
     private final AuthoritySnapshotCodec channelStates = new AuthoritySnapshotCodec();
     private final ChannelCreateCodec channelCreates = new ChannelCreateCodec();
     private final PrivateMessageCodec privateMessages = new PrivateMessageCodec();
@@ -83,6 +85,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     private final AtomicBoolean ready = new AtomicBoolean();
     private final AtomicBoolean catalogSynchronized = new AtomicBoolean();
     private long lastHelloMillis;
+    private long firstHelloMillis;
+    private boolean protocolHintReported;
     private volatile long lastAuthorityFrameMillis;
     private int taskId;
 
@@ -115,20 +119,23 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         taskId = Bukkit.getScheduler().scheduleSyncRepeatingTask(plugin, this::tick, 1L, 20L);
     }
 
-    void offer(AcceptedMessage message) {
+    void offer(AcceptedMessage message, String sourceLanguage) {
         AcceptedMessage canonical = messages.canonicalize(message);
-        if (!outbox.offer(canonical.messageId(), messages.encode(canonical), canonical.expiresAt(), Instant.now())) {
+        byte[] payload = routedMessages.encode(new RoutedMessageCodec.RoutedMessage(canonical, sourceLanguage));
+        if (!outbox.offer(canonical.messageId(), payload, canonical.expiresAt(), Instant.now())) {
             plugin.getLogger().warning("LunaChat network outbox full; local message remains local: " + message.messageId());
         }
     }
 
-    CompletableFuture<PrivateMessageCodec.Result> requestPrivate(UUID sender, String senderName, String targetName, String content) {
+    CompletableFuture<PrivateMessageCodec.Result> requestPrivate(UUID sender, String senderName, String targetName,
+            String content, String sourceLanguage) {
         CompletableFuture<PrivateMessageCodec.Result> result = new CompletableFuture<>();
         if (!isReady() || privateRequests.size() >= 256) { result.complete(new PrivateMessageCodec.Result("UNAVAILABLE", null, "", null)); return result; }
         UUID id = UUID.randomUUID(); privateRequests.put(id, result);
         Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
         if (carrier == null) { privateRequests.remove(id); result.complete(new PrivateMessageCodec.Result("CARRIER_UNAVAILABLE", null, "", null)); return result; }
-        send(carrier, FrameType.PRIVATE_REQUEST, id, privateMessages.encode(new PrivateMessageCodec.Request(sender,senderName,targetName,content)), Instant.now().plusSeconds(10));
+        send(carrier, FrameType.PRIVATE_REQUEST, id, privateMessages.encode(
+                new PrivateMessageCodec.Request(sender, senderName, targetName, content, sourceLanguage)), Instant.now().plusSeconds(10));
         Bukkit.getScheduler().runTaskLater(plugin, () -> { CompletableFuture<PrivateMessageCodec.Result> p=privateRequests.remove(id); if(p!=null)p.complete(new PrivateMessageCodec.Result("TIMEOUT",null,"",null)); }, 200L);
         return result;
     }
@@ -155,6 +162,11 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         if (!isReady() || nowMillis - lastHelloMillis >= 10_000L) {
             send(carrier, FrameType.HELLO, null, new byte[0], Instant.now().plusSeconds(10));
             lastHelloMillis = nowMillis;
+            if (firstHelloMillis == 0L) firstHelloMillis = nowMillis;
+            if (!isReady() && !protocolHintReported && nowMillis - firstHelloMillis >= 15_000L) {
+                protocolHintReported = true;
+                integration.networkUnavailable("AUTHORITY_NOT_RESPONDING_CHECK_PAPER_VELOCITY_WIRE_VERSION_" + PROTOCOL);
+            }
             return;
         }
         if (!isReady()) return;
@@ -208,6 +220,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 }
                 nodeId = assignedNode;
                 ready.set(true);
+                firstHelloMillis = 0L;
+                protocolHintReported = false;
                 catalogSynchronized.set(false);
                 integration.networkConnected();
             } else if (frame.type() == FrameType.STATE && ready.get()) {
@@ -254,11 +268,12 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             } else if (frame.type() == FrameType.ACK && frame.logicalMessageId() != null) {
                 outbox.acknowledge(frame.logicalMessageId());
             } else if (frame.type() == FrameType.MESSAGE && frame.logicalMessageId() != null && isReady()) {
-                AcceptedMessage proposed = messages.decode(frame.payload());
+                RoutedMessageCodec.RoutedMessage routed = routedMessages.decode(frame.payload());
+                AcceptedMessage proposed = routed.message();
                 if (!frame.logicalMessageId().equals(proposed.messageId())) {
                     throw new FrameAuthenticationException("logical identity mismatch");
                 }
-                receiveMessage(player, proposed);
+                receiveMessage(player, routed);
             } else if (frame.type() == FrameType.PRIVATE_RESULT && frame.logicalMessageId() != null) {
                 CompletableFuture<PrivateMessageCodec.Result> completion = privateRequests.remove(frame.logicalMessageId());
                 if (completion != null) completion.complete(privateMessages.decodeResult(frame.payload()));
@@ -326,7 +341,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         if (channel == null) return "RENDER_FAILED";
         channel.setVisible(false); channel.addMember(ChannelMember.getChannelMember(target));
         channel.setPrivateMessageTo(ChannelMember.getChannelMember(target));
-        channel.chat(new com.github.ucchyocean.lc3.member.ChannelMemberOther(delivery.senderName()), delivery.content());
+        integration.withSourceLocale(delivery.sourceLanguage(), () -> channel.chat(
+                new com.github.ucchyocean.lc3.member.ChannelMemberOther(delivery.senderName()), delivery.content()));
         com.github.ucchyocean.lc3.command.DataMaps.rememberPrivate(delivery.sender(), delivery.senderName(),
                 delivery.target(), delivery.targetName());
         return "DELIVERED";
@@ -347,7 +363,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         return java.util.List.copyOf(names);
     }
 
-    private void receiveMessage(Player carrier, AcceptedMessage proposed) {
+    private void receiveMessage(Player carrier, RoutedMessageCodec.RoutedMessage routed) {
+        AcceptedMessage proposed = routed.message();
         Instant now = Instant.now();
         AcceptedMessage already;
         InboundPending pending;
@@ -370,7 +387,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         }
         if (start) {
             InboundPending current = pending;
-            integration.renderAccepted(proposed).whenComplete((accepted, error) -> {
+            integration.renderAccepted(proposed, routed.sourceLanguage()).whenComplete((accepted, error) -> {
                 synchronized (this) {
                     inboundPending.remove(proposed.messageId());
                     if (error == null && accepted != null && accepted.expiresAt().isAfter(Instant.now())) {

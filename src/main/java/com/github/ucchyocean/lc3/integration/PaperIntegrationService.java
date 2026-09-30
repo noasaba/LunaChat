@@ -31,8 +31,11 @@ public final class PaperIntegrationService {
     private final InMemoryChannelDirectory directory = new InMemoryChannelDirectory();
     private final ThreadLocal<Pending> externalCall = new ThreadLocal<>();
     private final ThreadLocal<Boolean> canonicalRender = new ThreadLocal<>();
+    private final ThreadLocal<String> sourceLanguage = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> SUPPRESS_TRANSLATION = new ThreadLocal<>();
     private final IntegrationRuntime runtime;
     private final PaperNetworkEdge networkEdge;
+    private volatile PaperTranslationDispatcher translation;
     private final java.util.function.Consumer<Runnable> dispatch;
     private final java.util.logging.Logger logger;
     private volatile com.github.ucchyocean.lunachat.core.network.AuthoritySnapshotCodec.Settings authoritySettings =
@@ -44,13 +47,22 @@ public final class PaperIntegrationService {
         dispatch = task -> Bukkit.getScheduler().runTask(plugin, task);
         logger = plugin.getLogger();
         LunaChatConfig config = plugin.getLunaChatConfig();
+        translation = PaperTranslationDispatcher.create(config, logger);
         refresh();
         if ("network_edge".equals(config.getIntegrationRole())) {
             runtime = IntegrationRuntime.edge(directory, Clock.systemUTC());
             networkEdge = PaperNetworkEdge.create(plugin, this, config);
         } else if ("standalone".equals(config.getIntegrationRole())) {
             runtime = IntegrationRuntime.authority(RuntimeRole.STANDALONE_AUTHORITY, directory,
-                    this::deliverExternal, Clock.systemUTC(), config.getIntegrationServerId(),
+                    new com.github.ucchyocean.lunachat.core.ExternalDeliverySink() {
+                        @Override public java.util.concurrent.CompletionStage<AcceptedMessage> commit(AcceptedMessage message) {
+                            return deliverExternal(message);
+                        }
+                        @Override public java.util.concurrent.CompletionStage<AcceptedMessage> commit(
+                                AcceptedMessage message, String locale) {
+                            return deliverExternal(message, locale);
+                        }
+                    }, Clock.systemUTC(), config.getIntegrationServerId(),
                     config.getIntegrationMaxPending(), config.getIntegrationDedupCapacity());
             networkEdge = null;
         } else {
@@ -63,6 +75,7 @@ public final class PaperIntegrationService {
             java.util.logging.Logger logger) {
         this.plugin = null; this.manager = manager; this.dispatch = dispatch; this.logger = logger;
         this.networkEdge = null;
+        this.translation = null;
         refresh();
         runtime = IntegrationRuntime.authority(RuntimeRole.STANDALONE_AUTHORITY, directory,
                 this::deliverExternal, Clock.systemUTC(), "delivery-test", 32, 128);
@@ -92,7 +105,15 @@ public final class PaperIntegrationService {
         return renderAccepted(proposed);
     }
 
+    private java.util.concurrent.CompletionStage<AcceptedMessage> deliverExternal(AcceptedMessage proposed, String locale) {
+        return renderAccepted(proposed, locale);
+    }
+
     java.util.concurrent.CompletionStage<AcceptedMessage> renderAccepted(AcceptedMessage proposed) {
+        return renderAccepted(proposed, "");
+    }
+
+    java.util.concurrent.CompletionStage<AcceptedMessage> renderAccepted(AcceptedMessage proposed, String sourceLocale) {
         CompletableFuture<AcceptedMessage> completion = new CompletableFuture<>();
         dispatch.accept(() -> {
             Channel channel = manager.getChannels().stream()
@@ -104,7 +125,8 @@ public final class PaperIntegrationService {
             }
             boolean preserveCanonicalContent = preservesCanonicalContent(runtime.runtimeRole(), proposed.origin().kind());
             if (preserveCanonicalContent) canonicalRender.set(Boolean.TRUE);
-            else externalCall.set(new Pending(proposed, completion));
+            if (sourceLocale != null && !sourceLocale.isBlank()) sourceLanguage.set(sourceLocale);
+            if (!preserveCanonicalContent) externalCall.set(new Pending(proposed, completion));
             try {
                 String displayName = switch (proposed.author()) {
                     case MessageAuthor.Player player -> player.displayName();
@@ -121,6 +143,7 @@ public final class PaperIntegrationService {
             } finally {
                 externalCall.remove();
                 canonicalRender.remove();
+                sourceLanguage.remove();
             }
         });
         return completion;
@@ -176,7 +199,9 @@ public final class PaperIntegrationService {
         }
         if (runtime.runtimeRole() == RuntimeRole.NETWORK_EDGE) {
             if (networkEdge != null && networkEdge.isReady()) {
-                networkEdge.offer(localMessage(channel, member, finalContent));
+                String locale = member instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null
+                        ? bukkit.getPlayer().getLocale() : "";
+                networkEdge.offer(localMessage(channel, member, finalContent), locale);
             }
             return;
         }
@@ -186,6 +211,39 @@ public final class PaperIntegrationService {
     /** True while a network-authority-finalized message is being displayed. */
     public boolean isCanonicalRender() {
         return Boolean.TRUE.equals(canonicalRender.get());
+    }
+
+    public String currentSourceLocale() { return sourceLanguage.get(); }
+
+    public boolean isTranslationActive() { return translation != null; }
+
+    public void playerDisconnected(UUID playerId) {
+        PaperTranslationDispatcher.disconnected(playerId);
+    }
+
+    void withSourceLocale(String locale, Runnable action) {
+        if (locale != null && !locale.isBlank()) sourceLanguage.set(locale);
+        try { action.run(); }
+        finally { sourceLanguage.remove(); }
+    }
+
+    public boolean dispatchTranslation(String locale, String body, List<ChannelMember> recipients,
+            com.github.ucchyocean.lc3.util.ClickableFormat format) {
+        if (translation == null || Boolean.TRUE.equals(SUPPRESS_TRANSLATION.get())) return false;
+        return translation.dispatch(locale, body, recipients, format == null ? null : format.toString());
+    }
+
+    public boolean dispatchNormalTranslation(String locale, String body, java.util.Collection<Player> recipients,
+            String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
+        if (translation == null || Boolean.TRUE.equals(SUPPRESS_TRANSLATION.get())) return false;
+        return translation.dispatchNormal(locale, body, recipients, format, displayName, clickable,
+                japanizeTemplate, japanizeText);
+    }
+
+    public static void runWithoutTranslation(Runnable action) {
+        SUPPRESS_TRANSLATION.set(Boolean.TRUE);
+        try { action.run(); }
+        finally { SUPPRESS_TRANSLATION.remove(); }
     }
 
     private AcceptedMessage localMessage(Channel channel, ChannelMember member, String finalContent) {
@@ -214,9 +272,14 @@ public final class PaperIntegrationService {
 
     public CompletableFuture<com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec.Result> requestPrivate(
             UUID sender, String senderName, String targetName, String content) {
+        return requestPrivate(sender, senderName, targetName, content, "");
+    }
+
+    public CompletableFuture<com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec.Result> requestPrivate(
+            UUID sender, String senderName, String targetName, String content, String sourceLocale) {
         if (networkEdge == null) return CompletableFuture.completedFuture(
                 new com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec.Result("UNAVAILABLE", null, "", null));
-        return networkEdge.requestPrivate(sender, senderName, targetName, content);
+        return networkEdge.requestPrivate(sender, senderName, targetName, content, sourceLocale);
     }
 
     public java.util.List<String> visibleNetworkPlayerNames(ChannelMember sender, String prefix) {
@@ -305,7 +368,14 @@ public final class PaperIntegrationService {
     public void stop() {
         if (plugin != null) Bukkit.getServicesManager().unregister(LunaChatIntegrationApi.class, runtime);
         if (networkEdge != null) networkEdge.close();
+        if (translation != null) translation.close();
         runtime.close();
         if (current == this) current = null;
+    }
+
+    public void reloadTranslation() {
+        PaperTranslationDispatcher previous = translation;
+        if (previous != null) previous.close();
+        translation = PaperTranslationDispatcher.create(plugin.getLunaChatConfig(), logger);
     }
 }

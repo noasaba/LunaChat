@@ -6,7 +6,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 public final class IntegrationRuntime implements LunaChatIntegrationApi, AutoCloseable {
-    public static final ApiVersion API_VERSION = new ApiVersion(1, 0, 0);
+    public static final ApiVersion API_VERSION = new ApiVersion(1, 1, 0);
     private final RuntimeRole role;
     private final Set<Capability> capabilities;
     private final ChannelQueryService channels;

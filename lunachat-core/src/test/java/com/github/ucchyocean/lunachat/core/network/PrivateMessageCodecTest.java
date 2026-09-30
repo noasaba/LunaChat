@@ -8,9 +8,9 @@ class PrivateMessageCodecTest {
     @Test void requestDeliveryAndResultRoundTripWithoutLosingUuidOrText() throws Exception {
         var codec = new PrivateMessageCodec();
         UUID sender = UUID.randomUUID(), target = UUID.randomUUID();
-        var request = new PrivateMessageCodec.Request(sender, "Alice", "Bob", "hello");
+        var request = new PrivateMessageCodec.Request(sender, "Alice", "Bob", "hello", "ja_jp");
         assertEquals(request, codec.decodeRequest(codec.encode(request)));
-        var delivery = new PrivateMessageCodec.Delivery(sender, "Alice", target, "Bob", "hello");
+        var delivery = new PrivateMessageCodec.Delivery(sender, "Alice", target, "Bob", "hello", "ja_jp");
         assertEquals(delivery, codec.decodeDelivery(codec.encode(delivery)));
         var result = new PrivateMessageCodec.Result("DELIVERED", target, "Bob", null);
         assertEquals(result, codec.decodeResult(codec.encode(result)));

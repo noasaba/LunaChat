@@ -331,8 +331,17 @@ public abstract class Channel {
             ClickableFormat messageFormat = null;
             if ( lineType == 1 ) {
                 jpFormat = Utility.replaceColorCode(config.getJapanizeLine1Format());
-                messageFormat = cf;
-                isIncludeSyncChat = false;
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService translation =
+                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+                if (translation != null && translation.isTranslationActive()) {
+                    // Deliver the translatable primary body separately; the
+                    // Japanize companion remains an untranslated supplement.
+                    jpFormat = jpFormat.replace("%msg", "");
+                    messageFormat = ClickableFormat.makeFormat(getFormat(), player, this, true);
+                } else {
+                    messageFormat = cf;
+                    isIncludeSyncChat = false;
+                }
             } else {
                 jpFormat = Utility.replaceColorCode(config.getJapanizeLine2Format());
             }
