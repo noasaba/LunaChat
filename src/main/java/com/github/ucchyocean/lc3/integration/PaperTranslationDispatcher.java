@@ -77,7 +77,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
     }
 
-    private PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
+    PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
             TranslationPhraseBook phraseBook) {
         this.config = config;
         this.service = service;
@@ -281,7 +281,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         return true;
     }
 
-    private java.util.concurrent.CompletableFuture<TranslationResult> translate(
+    java.util.concurrent.CompletableFuture<TranslationResult> translate(
             String body, LanguageTag source, LanguageTag target) {
         String custom = phraseBook.find(body, source, target);
         if (custom != null) {

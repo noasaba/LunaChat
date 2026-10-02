@@ -5,6 +5,7 @@ import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
 import com.github.ucchyocean.lunachat.core.translation.TranslationRequest;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.After;
 import org.junit.Before;
@@ -103,6 +104,25 @@ public class TranslationProvidersTest {
         } catch (CompletionException expected) {
             assertTrue(expected.getCause().getMessage().contains("protected token"));
         }
+    }
+
+    @Test
+    public void adapterPreservesUrlsAndLegacyAndHexColorCodesExactly() {
+        String original = "§aGreen https://example.test/a?b=1&c=2 §r &#12ABEFhex";
+        response.set(body -> {
+            JsonParser parser = new JsonParser();
+            JsonObject requestBody = parser.parse(body).getAsJsonObject();
+            String prompt = requestBody.getAsJsonArray("messages").get(1).getAsJsonObject()
+                    .get("content").getAsString();
+            String userContent = parser.parse(prompt).getAsJsonObject().get("text").getAsString();
+            return openAiResponse(userContent);
+        });
+        String translated = new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), endpoint, "",
+                "mock-model", Map.of(), Duration.ofSeconds(2)).translate(new TranslationRequest(original,
+                        LanguageTag.of("en"), LanguageTag.of("ja"),
+                        new TranslationProfile("mock", "mock", "test"))).toCompletableFuture().join();
+
+        assertEquals(original, translated);
     }
 
     @Test

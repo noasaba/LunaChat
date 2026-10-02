@@ -82,6 +82,7 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   remains source- and binary-compatible; adapters can adopt the overload
   independently.
 
-Provider prompts treat chat as untrusted data. URLs, slash commands, and
-namespaced identifiers are temporarily protected and must be restored exactly;
-otherwise the translation is discarded and the original text is used.
+Provider prompts treat chat as untrusted data. URLs, slash commands, namespaced
+identifiers, and Minecraft legacy/hex color codes are temporarily protected and
+must be restored exactly; otherwise the translation is discarded and the
+original text is used.

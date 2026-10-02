@@ -87,7 +87,8 @@ abstract class AbstractHttpTranslationProvider implements TranslationProvider {
     protected static final class ProtectedText {
         private static final SecureRandom RANDOM = new SecureRandom();
         private static final Pattern PROTECTED = Pattern.compile(
-                "(?i)(?:https?://|ftp://|www\\.)[^\\s<>]+"
+                "(?i)(?:§x(?:§[0-9a-f]){6}|&x(?:&[0-9a-f]){6}|§[0-9a-fk-or]|&[0-9a-fk-or]"
+                        + "|&#[0-9a-f]{6}|#[0-9a-f]{3}(?:[0-9a-f]{3})?|(?:https?://|ftp://|www\\.)[^\\s<>]+)"
                         + "|(?m)(?<!\\S)/[A-Za-z][A-Za-z0-9_-]*(?:[ \\t]+[A-Za-z0-9_.:-]+)*"
                         + "|(?<![\\w])(?:[A-Za-z0-9_.-]+:)+[A-Za-z0-9_./-]+(?![\\w])");
         private final String value;

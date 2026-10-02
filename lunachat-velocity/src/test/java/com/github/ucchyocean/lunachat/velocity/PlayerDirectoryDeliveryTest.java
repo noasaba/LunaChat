@@ -16,8 +16,8 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlayerDirectoryDeliveryTest {
-    @Test void disconnectImmediatelyRemovesPlayerOnEverySynchronizedWire8Edge() throws Exception {
-        try (Harness h = new Harness(8)) {
+    @Test void disconnectImmediatelyRemovesPlayerOnEverySynchronizedCurrentWireEdge() throws Exception {
+        try (Harness h = new Harness(NetworkProtocol.VERSION)) {
             h.synchronize("a");
             h.synchronize("b");
             h.sent.clear();
@@ -37,7 +37,7 @@ class PlayerDirectoryDeliveryTest {
     }
 
     @Test void connectionAndVisibilityChangeRefreshDirectoryWithoutJoinChat() throws Exception {
-        try (Harness h = new Harness(8)) {
+        try (Harness h = new Harness(NetworkProtocol.VERSION)) {
             h.synchronize("a");
             h.sent.clear();
             UUID id = UUID.randomUUID();
