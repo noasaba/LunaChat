@@ -36,6 +36,7 @@ import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMemberOther;
 import com.github.ucchyocean.lc3.member.ChannelMemberPlayer;
 import com.github.ucchyocean.lc3.messaging.BukkitChatMessage;
+import com.github.ucchyocean.lunachat.core.translation.SourceLanguageOverride;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lc3.util.Utility;
 
@@ -180,6 +181,28 @@ public class BukkitEventListener implements Listener {
      * @param event チャットイベント
      */
     private void processChatEvent(AsyncPlayerChatEvent event) {
+
+        LunaChatConfig config = LunaChat.getConfig();
+        if (!config.isBungeePassThroughMode()) {
+            var parsed = SourceLanguageOverride.parse(event.getMessage());
+            if (parsed.isPresent()) {
+                SourceLanguageOverride.ParsedMessage override = parsed.orElseThrow();
+                event.setMessage(override.text());
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+                if (integration != null) {
+                    integration.withSourceLocale(override.sourceLanguage().value(), () -> processChatEventBody(event));
+                } else {
+                    processChatEventBody(event);
+                }
+                return;
+            }
+        }
+
+        processChatEventBody(event);
+    }
+
+    private void processChatEventBody(AsyncPlayerChatEvent event) {
 
         LunaChatConfig config = LunaChat.getConfig();
         LunaChatAPI api = LunaChat.getAPI();
@@ -416,7 +439,8 @@ public class BukkitEventListener implements Listener {
                 BaseComponent[] comps;
                 com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
                         com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
-                String sourceLocale = event.getPlayer().getLocale();
+                String sourceLocale = integration == null ? null : integration.currentSourceLocale();
+                if (sourceLocale == null || sourceLocale.isBlank()) sourceLocale = event.getPlayer().getLocale();
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), format.toString(),

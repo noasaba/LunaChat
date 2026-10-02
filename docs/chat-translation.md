@@ -1,6 +1,6 @@
 # Optional chat translation
 
-LunaChat 4.0.22 adds optional per-recipient translation on Paper. It is disabled
+LunaChat 4.0.23 adds optional per-recipient translation on Paper. It is disabled
 by default. When disabled, LunaChat does not create a provider, HTTP client,
 translation executor, or cache. Translation is fail-open: provider errors,
 timeouts, rate limits, unsupported locales, and overload leave the original body
@@ -45,6 +45,11 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   untranslated supplementary line.
 - Player source locale is snapshotted when the message is routed; each local
   Paper recipient's current Minecraft locale selects the target language.
+- A player may override the source language for one chat line with a supported
+  locale prefix, for example `!en hello`. The prefix is removed before delivery
+  and before translation, so the message is treated as English even when the
+  player's Minecraft locale is Japanese. `!en` is recognized before the legacy
+  `!` global-chat marker.
 - Supported Minecraft locale mappings include `ja_jp`, `en_us`/`en_gb`,
   `ko_kr`, `zh_cn`/`zh_sg`, and `zh_tw`/`zh_hk`. Unsupported locales show the
   original. Same-language recipients do not invoke a provider.
@@ -52,6 +57,16 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   keyed by normalized content, source/target language, provider, model, and
   prompt version. NFC, surrounding whitespace, and line endings are normalized;
   letter case, punctuation, and internal spaces are preserved.
+- `plugins/LunaChat/translation-phrases.yml` is an editable exact-phrase list
+  checked before both the cache and provider. Add `source`, `text`, `target`,
+  and `translation` rows there for common phrases (for example `en` / `hi` /
+  `ja` / `こんにちは`) to avoid provider tokens entirely. It is not stored in
+  LunaChat's database. Custom phrase matching is case-sensitive and normalized
+  like the provider cache. Reload LunaChat after editing.
+- No provider request is made when there are no recipients, all recipients
+  share the source language, or all required translations are already cached or
+  match the custom phrase file. Repeated recipient target locales share the
+  same in-flight/cache result.
 - Defaults cap messages at 512 characters, use a 2-second provider timeout,
   four workers/concurrent requests, and a 128-job queue. A bounded global
   recipient delivery queue preserves each recipient's message order while a

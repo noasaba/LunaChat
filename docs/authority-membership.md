@@ -1,4 +1,4 @@
-# Authority membership (4.0.22 / wire 9)
+# Authority membership (4.0.23 / wire 9)
 
 Status: implementation and automated-test candidate. Live two-Paper/Discord
 verification remains required before deployment.

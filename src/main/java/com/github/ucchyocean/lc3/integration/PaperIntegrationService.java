@@ -199,8 +199,11 @@ public final class PaperIntegrationService {
         }
         if (runtime.runtimeRole() == RuntimeRole.NETWORK_EDGE) {
             if (networkEdge != null && networkEdge.isReady()) {
-                String locale = member instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null
-                        ? bukkit.getPlayer().getLocale() : "";
+                String locale = currentSourceLocale();
+                if ((locale == null || locale.isBlank())
+                        && member instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
+                    locale = bukkit.getPlayer().getLocale();
+                }
                 networkEdge.offer(localMessage(channel, member, finalContent), locale);
             }
             return;
@@ -221,7 +224,7 @@ public final class PaperIntegrationService {
         PaperTranslationDispatcher.disconnected(playerId);
     }
 
-    void withSourceLocale(String locale, Runnable action) {
+    public void withSourceLocale(String locale, Runnable action) {
         if (locale != null && !locale.isBlank()) sourceLanguage.set(locale);
         try { action.run(); }
         finally { sourceLanguage.remove(); }

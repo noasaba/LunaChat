@@ -1,19 +1,24 @@
 package com.github.ucchyocean.lc3.integration;
 
 import com.github.ucchyocean.lc3.LunaChatConfig;
+import com.github.ucchyocean.lc3.LunaChatBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMember;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
+import com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook;
 import com.github.ucchyocean.lunachat.core.translation.TranslationRequest;
+import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
 import com.github.ucchyocean.lunachat.core.translation.TranslationService;
 import com.github.ucchyocean.lunachat.integration.translation.provider.DeepLTranslationProvider;
 import com.github.ucchyocean.lunachat.integration.translation.provider.GeminiTranslationProvider;
 import com.github.ucchyocean.lunachat.integration.translation.provider.GoogleCloudTranslationProvider;
 import com.github.ucchyocean.lunachat.integration.translation.provider.OpenAiCompatibleTranslationProvider;
 import org.bukkit.Bukkit;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 
+import java.io.File;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
@@ -32,6 +37,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     private final LunaChatConfig config;
     private final TranslationService service;
     private final TranslationProfile profile;
+    private final TranslationPhraseBook phraseBook;
 
     private static final class DeliveryQueue {
         private long issued;
@@ -71,14 +77,17 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
     }
 
-    private PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile) {
+    private PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
+            TranslationPhraseBook phraseBook) {
         this.config = config;
         this.service = service;
         this.profile = profile;
+        this.phraseBook = phraseBook;
     }
 
     static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger) {
         if (!config.isTranslationEnabled()) return null;
+        TranslationPhraseBook phraseBook = loadPhraseBook(logger);
         String providerId = config.getTranslationProvider();
         Duration timeout = Duration.ofMillis(config.getTranslationTimeoutMillis());
         HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build();
@@ -88,44 +97,46 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             switch (providerId) {
                 case "deepl" -> {
                     String key = environment(config.getTranslationDeepLKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
                     boolean free = key.endsWith(":fx");
                     provider = new DeepLTranslationProvider(client, key, free, timeout);
                     model = free ? "deepl-free" : "deepl-pro";
                 }
                 case "google", "google-cloud" -> {
                     String key = environment(config.getTranslationGoogleKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
                     provider = new GoogleCloudTranslationProvider(client, key, timeout);
                     model = "cloud-translation-v2";
                 }
                 case "openai" -> {
                     String key = environment(config.getTranslationOpenAiKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
                     model = config.getTranslationOpenAiModel();
                     provider = OpenAiCompatibleTranslationProvider.openAi(client, key, model, timeout);
                 }
                 case "gemini" -> {
                     String key = environment(config.getTranslationGeminiKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
                     model = config.getTranslationGeminiModel();
                     provider = new GeminiTranslationProvider(client, key, model, timeout);
                 }
                 case "deepseek" -> {
                     String key = environment(config.getTranslationDeepSeekKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
                     model = config.getTranslationDeepSeekModel();
                     provider = OpenAiCompatibleTranslationProvider.deepSeek(client, key, model, timeout);
                 }
                 case "ollama" -> {
                     model = config.getTranslationOllamaModel();
-                    if (model.isBlank()) return unavailable(logger, providerId);
+                    if (model.isBlank()) return unavailable(logger, providerId, config, phraseBook);
                     provider = OpenAiCompatibleTranslationProvider.ollama(client,
                             config.getTranslationOllamaBaseUrl(), model, timeout);
                 }
                 case "openai-compatible" -> {
                     if (config.getTranslationCompatibleBaseUrl().isBlank()
-                            || config.getTranslationCompatibleModel().isBlank()) return unavailable(logger, providerId);
+                            || config.getTranslationCompatibleModel().isBlank()) {
+                        return unavailable(logger, providerId, config, phraseBook);
+                    }
                     model = config.getTranslationCompatibleModel();
                     provider = new OpenAiCompatibleTranslationProvider(client,
                             URI.create(config.getTranslationCompatibleBaseUrl()),
@@ -133,7 +144,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 }
                 default -> {
                     logger.warning("LunaChat translation is enabled but provider is unknown; messages remain untranslated.");
-                    return null;
+                    return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook);
                 }
             }
             int cacheSize = config.isTranslationCacheEnabled() ? config.getTranslationCacheMaximumSize() : 0;
@@ -144,19 +155,54 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             logger.info("LunaChat translation enabled: provider=" + providerId + " (credentials "
                     + (requiresCredential(providerId) ? "configured" : "not required") + ")");
             return new PaperTranslationDispatcher(config, new TranslationService(provider, serviceConfig),
-                    new TranslationProfile(providerId, model, "lunachat-translation-v1"));
+                    new TranslationProfile(providerId, model, "lunachat-translation-v1"), phraseBook);
         } catch (RuntimeException invalid) {
             logger.warning("LunaChat translation could not initialize; messages remain untranslated ("
                     + invalid.getClass().getSimpleName() + ").");
-            return null;
+            return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook);
         }
     }
 
     private static boolean requiresCredential(String provider) { return !provider.equals("ollama"); }
 
-    private static PaperTranslationDispatcher unavailable(Logger logger, String provider) {
-        logger.warning("LunaChat translation provider " + provider + " has no configured API key; messages remain untranslated.");
-        return null;
+    private static PaperTranslationDispatcher unavailable(Logger logger, String provider, LunaChatConfig config,
+            TranslationPhraseBook phraseBook) {
+        logger.warning("LunaChat translation provider " + provider + " has no configured API key; "
+                + (phraseBook.isEmpty() ? "messages remain untranslated." : "only custom phrase mappings are active."));
+        return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook);
+    }
+
+    private static PaperTranslationDispatcher phrasesOnly(LunaChatConfig config, TranslationPhraseBook phraseBook) {
+        return new PaperTranslationDispatcher(config, null, null, phraseBook);
+    }
+
+    private static TranslationPhraseBook loadPhraseBook(Logger logger) {
+        LunaChatBukkit plugin = LunaChatBukkit.getInstance();
+        if (plugin == null) return TranslationPhraseBook.empty();
+        File file = new File(plugin.getDataFolder(), "translation-phrases.yml");
+        if (!file.isFile()) {
+            try {
+                plugin.saveResource("translation-phrases.yml", false);
+            } catch (RuntimeException missingResource) {
+                logger.warning("LunaChat could not create translation-phrases.yml; custom phrase mappings are disabled.");
+                return TranslationPhraseBook.empty();
+            }
+        }
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
+        java.util.ArrayList<TranslationPhraseBook.Entry> entries = new java.util.ArrayList<>();
+        int invalid = 0;
+        for (Map<?, ?> row : yaml.getMapList("phrases")) {
+            try {
+                LanguageTag source = LanguageTag.parse(String.valueOf(row.get("source"))).orElseThrow();
+                LanguageTag target = LanguageTag.parse(String.valueOf(row.get("target"))).orElseThrow();
+                entries.add(new TranslationPhraseBook.Entry(source, String.valueOf(row.get("text")), target,
+                        String.valueOf(row.get("translation"))));
+            } catch (RuntimeException invalidRow) {
+                invalid++;
+            }
+        }
+        if (invalid > 0) logger.warning("LunaChat ignored " + invalid + " invalid translation phrase mapping(s).");
+        return TranslationPhraseBook.of(entries);
     }
 
     private static String environment(String name) {
@@ -170,7 +216,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
      * optional feature is inactive, allowing the legacy loop to run untouched.
      */
     boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format) {
-        if (service == null) return false;
+        if (service == null && phraseBook.isEmpty()) return false;
         LanguageTag source = LanguageTag.fromMinecraftLocale(sourceLocale).orElse(null);
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (ChannelMember member : recipients) {
@@ -188,7 +234,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 continue;
             }
             try {
-                service.translate(new TranslationRequest(body, source, target, profile)).whenComplete((translation, failure) -> {
+                translate(body, source, target).whenComplete((translation, failure) -> {
                     String translated = failure == null && translation != null ? translation.text() : body;
                     slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, translated, format)));
                 });
@@ -201,7 +247,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     boolean dispatchNormal(String sourceLocale, String body, Collection<Player> recipients,
             String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
-        if (service == null) return false;
+        if (service == null && phraseBook.isEmpty()) return false;
         LanguageTag source = LanguageTag.fromMinecraftLocale(sourceLocale).orElse(null);
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (Player recipient : recipients) {
@@ -220,7 +266,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 continue;
             }
             try {
-                service.translate(new TranslationRequest(body, source, target, profile)).whenComplete((result, failure) -> {
+                translate(body, source, target).whenComplete((result, failure) -> {
                     String translated = compose(failure == null && result != null ? result.text() : body,
                             japanizeTemplate, japanizeText);
                     slot.complete(() -> sendIfConnected(recipient,
@@ -233,6 +279,19 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             }
         }
         return true;
+    }
+
+    private java.util.concurrent.CompletableFuture<TranslationResult> translate(
+            String body, LanguageTag source, LanguageTag target) {
+        String custom = phraseBook.find(body, source, target);
+        if (custom != null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(TranslationResult.translated(custom));
+        }
+        if (service == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(
+                    TranslationResult.original(body, TranslationResult.Status.FALLBACK_CLOSED));
+        }
+        return service.translate(new TranslationRequest(body, source, target, profile));
     }
 
     private static String compose(String body, String japanizeTemplate, String japanizeText) {
