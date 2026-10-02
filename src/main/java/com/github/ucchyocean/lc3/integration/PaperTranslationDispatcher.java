@@ -86,8 +86,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger) {
-        if (!config.isTranslationEnabled()) return null;
         TranslationPhraseBook phraseBook = loadPhraseBook(logger);
+        if (!config.isTranslationEnabled()) return null;
         String providerId = config.getTranslationProvider();
         Duration timeout = Duration.ofMillis(config.getTranslationTimeoutMillis());
         HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build();
