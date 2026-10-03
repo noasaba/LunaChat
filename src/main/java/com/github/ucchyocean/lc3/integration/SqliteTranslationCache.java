@@ -38,6 +38,7 @@ final class SqliteTranslationCache implements TranslationCache {
                 statement.execute("CREATE INDEX IF NOT EXISTS translation_cache_age "
                         + "ON translation_cache (stored_at_ms)");
             }
+            evictOverflow();
         } catch (ClassNotFoundException | SQLException failure) {
             throw new SQLException("Could not initialize translation cache database", failure);
         }
@@ -67,14 +68,7 @@ final class SqliteTranslationCache implements TranslationCache {
             insert.setString(7, translatedText);
             insert.setLong(8, storedAtMillis);
             insert.executeUpdate();
-            if (maximumSize > 0) {
-                try (PreparedStatement evict = connection.prepareStatement(
-                        "DELETE FROM translation_cache WHERE rowid NOT IN "
-                                + "(SELECT rowid FROM translation_cache ORDER BY stored_at_ms DESC, rowid DESC LIMIT ?)")) {
-                    evict.setInt(1, maximumSize);
-                    evict.executeUpdate();
-                }
-            }
+            evictOverflow();
         } catch (SQLException failure) {
             throw new IllegalStateException("Could not write translation cache", failure);
         }
@@ -102,6 +96,16 @@ final class SqliteTranslationCache implements TranslationCache {
         statement.setString(4, key.provider());
         statement.setString(5, key.model());
         statement.setString(6, key.promptVersion());
+    }
+
+    private void evictOverflow() throws SQLException {
+        if (maximumSize == 0) return;
+        try (PreparedStatement evict = connection.prepareStatement(
+                "DELETE FROM translation_cache WHERE rowid NOT IN "
+                        + "(SELECT rowid FROM translation_cache ORDER BY stored_at_ms DESC, rowid DESC LIMIT ?)")) {
+            evict.setInt(1, maximumSize);
+            evict.executeUpdate();
+        }
     }
 
     @Override

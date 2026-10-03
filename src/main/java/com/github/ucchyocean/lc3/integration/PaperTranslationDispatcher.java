@@ -164,9 +164,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             LunaChatBukkit plugin = LunaChatBukkit.getInstance();
             if (config.isTranslationCacheEnabled() && plugin != null) {
                 try {
-                    int databaseLimit = serviceConfig.cacheTtl().isZero() ? 0 : cacheSize;
                     TranslationCache cache = new SqliteTranslationCache(
-                            new File(plugin.getDataFolder(), "translation-cache.db"), databaseLimit);
+                            new File(plugin.getDataFolder(), "translation-cache.db"), cacheSize);
                     service = new TranslationService(provider, serviceConfig,
                             new LoggingTranslationCache(cache, logger));
                 } catch (java.sql.SQLException databaseUnavailable) {
