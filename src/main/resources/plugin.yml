@@ -121,6 +121,12 @@ permissions:
   lunachat.status:
     description: integration status command permission
     default: true
+  lunachat.locale:
+    description: choose the player's source and recipient translation language
+    default: true
+  lunachat.translate:
+    description: enable or disable received automatic translations
+    default: true
   lunachat.log:
     description: log command permission
     default: true
@@ -172,6 +178,8 @@ permissions:
       lunachat.unhide: true
       lunachat.info: true
       lunachat.status: true
+      lunachat.locale: true
+      lunachat.translate: true
       lunachat.log: true
       lunachat.create: true
       lunachat.remove: true

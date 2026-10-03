@@ -440,7 +440,10 @@ public class BukkitEventListener implements Listener {
                 com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
                         com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
                 String sourceLocale = integration == null ? null : integration.currentSourceLocale();
-                if (sourceLocale == null || sourceLocale.isBlank()) sourceLocale = event.getPlayer().getLocale();
+                if (sourceLocale == null || sourceLocale.isBlank()) {
+                    sourceLocale = integration == null ? event.getPlayer().getLocale()
+                            : integration.playerLanguage(event.getPlayer());
+                }
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), format.toString(),
@@ -476,7 +479,7 @@ public class BukkitEventListener implements Listener {
                 com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
                         com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
                 boolean translated = integration != null
-                        && integration.dispatchNormalTranslation(event.getPlayer().getLocale(), translationBody,
+                        && integration.dispatchNormalTranslation(integration.playerLanguage(event.getPlayer()), translationBody,
                                 event.getRecipients(), event.getFormat(),
                                 event.getPlayer().getDisplayName(), false, japanizeTemplate, japanizeText);
                 if (translated) event.setCancelled(true);

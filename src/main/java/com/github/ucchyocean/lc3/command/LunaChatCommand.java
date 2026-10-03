@@ -55,6 +55,10 @@ public class LunaChatCommand {
         commands.add(new TemplateCommand());
         TranslationCommand translationCommand = new TranslationCommand();
         commands.add(translationCommand);
+        LocaleCommand localeCommand = new LocaleCommand();
+        commands.add(localeCommand);
+        TranslateCommand translateCommand = new TranslateCommand();
+        commands.add(translateCommand);
         commands.add(new SetCommand());
         helpCommand = new HelpCommand(commands);
         commands.add(helpCommand);
@@ -65,6 +69,8 @@ public class LunaChatCommand {
         commonCommands.add(new DictionaryCommand());
         commonCommands.add(new DicCommand());
         commonCommands.add(translationCommand);
+        commonCommands.add(localeCommand);
+        commonCommands.add(translateCommand);
         commonCommands.add(new ReloadCommand());
     }
 
@@ -220,6 +226,20 @@ public class LunaChatCommand {
             }
             if ( "channel".startsWith(arg) ) {
                 items.add("channel");
+            }
+            return items;
+
+        } else if ( args.length == 2 && args[0].equalsIgnoreCase("locale") ) {
+            ArrayList<String> items = new ArrayList<String>();
+            for (String value : List.of("reset", "auto")) {
+                if (value.startsWith(args[1].toLowerCase())) items.add(value);
+            }
+            return items;
+
+        } else if ( args.length == 2 && args[0].equalsIgnoreCase("translate") ) {
+            ArrayList<String> items = new ArrayList<String>();
+            for (String value : List.of("on", "off", "status")) {
+                if (value.startsWith(args[1].toLowerCase())) items.add(value);
             }
             return items;
 

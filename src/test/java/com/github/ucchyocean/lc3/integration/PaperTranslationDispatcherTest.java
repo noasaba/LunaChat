@@ -113,4 +113,27 @@ public class PaperTranslationDispatcherTest {
         LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
         assertEquals("gemini-3.5-flash-lite", config.getTranslationGeminiModel());
     }
+
+    @Test
+    public void appendsOriginalOnlyWhenTranslationSucceeded() {
+        assertEquals("こんにちは(hello)", PaperTranslationDispatcher.translatedDisplay(
+                TranslationResult.translated("こんにちは"), "hello"));
+        assertEquals("hello", PaperTranslationDispatcher.translatedDisplay(
+                TranslationResult.original("hello", TranslationResult.Status.FALLBACK_RATE_LIMITED), "hello"));
+        assertEquals("hello", PaperTranslationDispatcher.translatedDisplay(
+                TranslationResult.translated("hello"), "hello"));
+    }
+
+    @Test
+    public void selectedLanguageOverrideSupportsBcp47AndUnsetUsesClientLocale() {
+        assertEquals(LanguageTag.of("zh-Hant"), PaperTranslationDispatcher.selectedLanguage(
+                java.util.Optional.of(LanguageTag.of("zh-Hant")), "en_us"));
+        assertEquals(LanguageTag.of("ja"), PaperTranslationDispatcher.selectedLanguage(
+                java.util.Optional.empty(), "ja_jp"));
+        assertEquals(LanguageTag.of("fr-FR"), PaperTranslationDispatcher.selectedLanguage(
+                java.util.Optional.empty(), "fr_fr"));
+        assertEquals(LanguageTag.of("zh-Hant"), PaperTranslationDispatcher.sourceLanguage("zh-Hant"));
+        assertTrue(PaperTranslationDispatcher.sameLanguage(LanguageTag.of("fr-FR"), LanguageTag.of("fr-CA")));
+        assertFalse(PaperTranslationDispatcher.sameLanguage(LanguageTag.of("zh-Hans"), LanguageTag.of("zh-Hant")));
+    }
 }

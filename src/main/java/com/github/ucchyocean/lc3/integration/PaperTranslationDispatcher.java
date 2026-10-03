@@ -36,13 +36,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.TreeMap;
 import java.util.logging.Logger;
 
-/** Paper-local recipient locale lookup and translated delivery. */
+/** Paper-local player language preferences and translated delivery. */
 final class PaperTranslationDispatcher implements AutoCloseable {
     private static final AtomicInteger PENDING_DELIVERIES = new AtomicInteger();
     private static final ConcurrentHashMap<java.util.UUID, DeliveryQueue> DELIVERY_QUEUES = new ConcurrentHashMap<>();
     private final LunaChatConfig config;
     private final TranslationService service;
     private final TranslationProfile profile;
+    private final PlayerTranslationPreferences preferences;
     private volatile TranslationPhraseBook phraseBook;
 
     private static final class DeliveryQueue {
@@ -85,13 +86,20 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
             TranslationPhraseBook phraseBook) {
+        this(config, service, profile, phraseBook, PlayerTranslationPreferences.inMemory());
+    }
+
+    PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
+            TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences) {
         this.config = config;
         this.service = service;
         this.profile = profile;
         this.phraseBook = phraseBook;
+        this.preferences = preferences;
     }
 
-    static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger) {
+    static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger,
+            PlayerTranslationPreferences preferences) {
         TranslationPhraseBook phraseBook = loadPhraseBook(logger);
         if (!config.isTranslationEnabled()) return null;
         String providerId = config.getTranslationProvider();
@@ -103,45 +111,45 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             switch (providerId) {
                 case "deepl" -> {
                     String key = environment(config.getTranslationDeepLKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
                     boolean free = key.endsWith(":fx");
                     provider = new DeepLTranslationProvider(client, key, free, timeout);
                     model = free ? "deepl-free" : "deepl-pro";
                 }
                 case "google", "google-cloud" -> {
                     String key = environment(config.getTranslationGoogleKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
                     provider = new GoogleCloudTranslationProvider(client, key, timeout);
                     model = "cloud-translation-v2";
                 }
                 case "openai" -> {
                     String key = environment(config.getTranslationOpenAiKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
                     model = config.getTranslationOpenAiModel();
                     provider = OpenAiCompatibleTranslationProvider.openAi(client, key, model, timeout);
                 }
                 case "gemini" -> {
                     String key = environment(config.getTranslationGeminiKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
                     model = config.getTranslationGeminiModel();
                     provider = new GeminiTranslationProvider(client, key, model, timeout);
                 }
                 case "deepseek" -> {
                     String key = environment(config.getTranslationDeepSeekKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook);
+                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
                     model = config.getTranslationDeepSeekModel();
                     provider = OpenAiCompatibleTranslationProvider.deepSeek(client, key, model, timeout);
                 }
                 case "ollama" -> {
                     model = config.getTranslationOllamaModel();
-                    if (model.isBlank()) return unavailable(logger, providerId, config, phraseBook);
+                    if (model.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
                     provider = OpenAiCompatibleTranslationProvider.ollama(client,
                             config.getTranslationOllamaBaseUrl(), model, timeout);
                 }
                 case "openai-compatible" -> {
                     if (config.getTranslationCompatibleBaseUrl().isBlank()
                             || config.getTranslationCompatibleModel().isBlank()) {
-                        return unavailable(logger, providerId, config, phraseBook);
+                        return unavailable(logger, providerId, config, phraseBook, preferences);
                     }
                     model = config.getTranslationCompatibleModel();
                     provider = new OpenAiCompatibleTranslationProvider(client,
@@ -150,7 +158,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 }
                 default -> {
                     logger.warning("LunaChat translation is enabled but provider is unknown; messages remain untranslated.");
-                    return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook);
+                    return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences);
                 }
             }
             int cacheSize = config.isTranslationCacheEnabled() ? config.getTranslationCacheMaximumSize() : 0;
@@ -178,25 +186,27 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             logger.info("LunaChat translation enabled: provider=" + providerId + " (credentials "
                     + (requiresCredential(providerId) ? "configured" : "not required") + ")");
             return new PaperTranslationDispatcher(config, service,
-                    new TranslationProfile(providerId, model, "lunachat-translation-v1"), phraseBook);
+                    new TranslationProfile(providerId, model, "lunachat-translation-v1"), phraseBook, preferences);
         } catch (RuntimeException invalid) {
             logger.warning("LunaChat translation could not initialize; messages remain untranslated ("
                     + invalid.getClass().getSimpleName() + ").");
-            return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook);
+            return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences);
         }
     }
 
     private static boolean requiresCredential(String provider) { return !provider.equals("ollama"); }
 
     private static PaperTranslationDispatcher unavailable(Logger logger, String provider, LunaChatConfig config,
-            TranslationPhraseBook phraseBook) {
+            TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences) {
         logger.warning("LunaChat translation provider " + provider + " has no configured API key; "
                 + (phraseBook.isEmpty() ? "messages remain untranslated." : "only custom phrase mappings are active."));
-        return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook);
+        return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences);
     }
 
-    private static PaperTranslationDispatcher phrasesOnly(LunaChatConfig config, TranslationPhraseBook phraseBook) {
-        return new PaperTranslationDispatcher(config, null, null, phraseBook);
+    private static PaperTranslationDispatcher phrasesOnly(LunaChatConfig config, TranslationPhraseBook phraseBook,
+            PlayerTranslationPreferences preferences) {
+        return new PaperTranslationDispatcher(config, null, null, phraseBook,
+                preferences == null ? PlayerTranslationPreferences.inMemory() : preferences);
     }
 
     private static TranslationPhraseBook loadPhraseBook(Logger logger) {
@@ -277,15 +287,19 @@ final class PaperTranslationDispatcher implements AutoCloseable {
      */
     boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format) {
         if (service == null && phraseBook.isEmpty()) return false;
-        LanguageTag source = LanguageTag.fromMinecraftLocale(sourceLocale).orElse(null);
+        LanguageTag source = sourceLanguage(sourceLocale);
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (ChannelMember member : recipients) {
             if (!(member instanceof com.github.ucchyocean.lc3.member.ChannelMemberBukkit bukkit)
                     || bukkit.getPlayer() == null) continue;
             Player recipient = bukkit.getPlayer();
             DeliverySlot slot = reserve(recipient);
-            LanguageTag target = LanguageTag.fromMinecraftLocale(recipient.getLocale()).orElse(null);
-            if (source == null || target == null || source.equals(target)) {
+            if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
+                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+                continue;
+            }
+            LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
+            if (source == null || target == null || sameLanguage(source, target)) {
                 slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
                 continue;
             }
@@ -295,7 +309,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             }
             try {
                 translate(body, source, target).whenComplete((translation, failure) -> {
-                    String translated = failure == null && translation != null ? translation.text() : body;
+                    String translated = failure == null ? translatedDisplay(translation, body) : body;
                     slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, translated, format)));
                 });
             } catch (RuntimeException failed) {
@@ -308,12 +322,18 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     boolean dispatchNormal(String sourceLocale, String body, Collection<Player> recipients,
             String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
         if (service == null && phraseBook.isEmpty()) return false;
-        LanguageTag source = LanguageTag.fromMinecraftLocale(sourceLocale).orElse(null);
+        LanguageTag source = sourceLanguage(sourceLocale);
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (Player recipient : recipients) {
             DeliverySlot slot = reserve(recipient);
-            LanguageTag target = LanguageTag.fromMinecraftLocale(recipient.getLocale()).orElse(null);
-            if (source == null || target == null || source.equals(target)) {
+            if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
+                String original = compose(body, japanizeTemplate, japanizeText);
+                slot.complete(() -> sendIfConnected(recipient,
+                        () -> sendNormal(recipient, original, format, displayName, clickable)));
+                continue;
+            }
+            LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
+            if (source == null || target == null || sameLanguage(source, target)) {
                 String rendered = compose(body, japanizeTemplate, japanizeText);
                 slot.complete(() -> sendIfConnected(recipient,
                         () -> sendNormal(recipient, rendered, format, displayName, clickable)));
@@ -327,7 +347,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             }
             try {
                 translate(body, source, target).whenComplete((result, failure) -> {
-                    String translated = compose(failure == null && result != null ? result.text() : body,
+                    String translated = compose(failure == null ? translatedDisplay(result, body) : body,
                             japanizeTemplate, japanizeText);
                     slot.complete(() -> sendIfConnected(recipient,
                             () -> sendNormal(recipient, translated, format, displayName, clickable)));
@@ -352,6 +372,36 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                     TranslationResult.original(body, TranslationResult.Status.FALLBACK_CLOSED));
         }
         return service.translate(new TranslationRequest(body, source, target, profile));
+    }
+
+    private LanguageTag targetLanguage(java.util.UUID playerId, String clientLocale) {
+        return selectedLanguage(preferences.get(playerId), clientLocale);
+    }
+
+    static LanguageTag selectedLanguage(java.util.Optional<LanguageTag> preference, String clientLocale) {
+        return preference.orElseGet(() -> LanguageTag.fromMinecraftLocale(clientLocale)
+                .or(() -> LanguageTag.parse(clientLocale == null ? null : clientLocale.replace('_', '-')))
+                .orElse(null));
+    }
+
+    static LanguageTag sourceLanguage(String locale) {
+        return LanguageTag.fromMinecraftLocale(locale).or(() -> LanguageTag.parse(locale)).orElse(null);
+    }
+
+    static boolean sameLanguage(LanguageTag first, LanguageTag second) {
+        java.util.Locale source = java.util.Locale.forLanguageTag(first.value());
+        java.util.Locale target = java.util.Locale.forLanguageTag(second.value());
+        return source.getLanguage().equalsIgnoreCase(target.getLanguage())
+                && (source.getScript().isEmpty() || target.getScript().isEmpty()
+                        || source.getScript().equalsIgnoreCase(target.getScript()));
+    }
+
+    static String translatedDisplay(TranslationResult result, String original) {
+        if (result == null) return original;
+        if (result.status() == TranslationResult.Status.TRANSLATED && !result.text().equals(original)) {
+            return result.text() + "(" + original + ")";
+        }
+        return result.text();
     }
 
     private static String compose(String body, String japanizeTemplate, String japanizeText) {

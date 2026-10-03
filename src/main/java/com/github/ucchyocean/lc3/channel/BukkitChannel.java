@@ -186,7 +186,8 @@ public class BukkitChannel extends Channel {
         String sourceLocale = integration == null ? null : integration.currentSourceLocale();
         if ((sourceLocale == null || sourceLocale.isBlank())
                 && player instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
-            sourceLocale = bukkit.getPlayer().getLocale();
+            sourceLocale = integration == null ? bukkit.getPlayer().getLocale()
+                    : integration.playerLanguage(bukkit.getPlayer());
         }
         if (integration != null && sourceLocale != null && !sourceLocale.isBlank()
                 && integration.dispatchTranslation(sourceLocale, message, recipients, format)) {

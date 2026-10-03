@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.util.Set;
 import java.util.List;
 import java.util.UUID;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -41,6 +42,7 @@ public final class PaperIntegrationService {
     private final IntegrationRuntime runtime;
     private final PaperNetworkEdge networkEdge;
     private volatile PaperTranslationDispatcher translation;
+    private final PlayerTranslationPreferences translationPreferences;
     private final java.util.function.Consumer<Runnable> dispatch;
     private final java.util.logging.Logger logger;
     private volatile com.github.ucchyocean.lunachat.core.network.AuthoritySnapshotCodec.Settings authoritySettings =
@@ -52,7 +54,9 @@ public final class PaperIntegrationService {
         dispatch = task -> Bukkit.getScheduler().runTask(plugin, task);
         logger = plugin.getLogger();
         LunaChatConfig config = plugin.getLunaChatConfig();
-        translation = PaperTranslationDispatcher.create(config, logger);
+        translationPreferences = PlayerTranslationPreferences.open(
+                new java.io.File(plugin.getDataFolder(), "translation-preferences.yml"), logger);
+        translation = PaperTranslationDispatcher.create(config, logger, translationPreferences);
         refresh();
         if ("network_edge".equals(config.getIntegrationRole())) {
             runtime = IntegrationRuntime.edge(directory, Clock.systemUTC());
@@ -81,6 +85,7 @@ public final class PaperIntegrationService {
         this.plugin = null; this.manager = manager; this.dispatch = dispatch; this.logger = logger;
         this.networkEdge = null;
         this.translation = null;
+        this.translationPreferences = PlayerTranslationPreferences.inMemory();
         refresh();
         runtime = IntegrationRuntime.authority(RuntimeRole.STANDALONE_AUTHORITY, directory,
                 new ExternalDeliverySink() {
@@ -218,7 +223,7 @@ public final class PaperIntegrationService {
                 String locale = currentSourceLocale();
                 if ((locale == null || locale.isBlank())
                         && member instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
-                    locale = bukkit.getPlayer().getLocale();
+                    locale = playerLanguage(bukkit.getPlayer());
                 }
                 networkEdge.offer(localMessage(channel, member, finalContent), locale);
             }
@@ -235,6 +240,33 @@ public final class PaperIntegrationService {
     public String currentSourceLocale() { return sourceLanguage.get(); }
 
     public boolean isTranslationActive() { return translation != null; }
+
+    public Optional<LanguageTag> playerTranslationLanguage(UUID playerId) {
+        return translationPreferences.get(playerId);
+    }
+
+    public boolean isPlayerTranslationEnabled(UUID playerId) {
+        return translationPreferences.isTranslationEnabled(playerId);
+    }
+
+    public void setPlayerTranslationLanguage(UUID playerId, LanguageTag language) throws IOException {
+        translationPreferences.set(playerId, language);
+    }
+
+    public void setPlayerTranslationEnabled(UUID playerId, boolean enabled) throws IOException {
+        translationPreferences.setTranslationEnabled(playerId, enabled);
+    }
+
+    /** A selected locale describes both the player's source and recipient language. */
+    public String playerLanguage(Player player) {
+        if (player == null) return "";
+        return PlayerTranslationPreferences.languageOrClient(
+                translationPreferences.get(player.getUniqueId()), player.getLocale());
+    }
+
+    public boolean resetPlayerTranslationLanguage(UUID playerId) throws IOException {
+        return translationPreferences.reset(playerId);
+    }
 
     public void playerDisconnected(UUID playerId) {
         PaperTranslationDispatcher.disconnected(playerId);
@@ -395,7 +427,7 @@ public final class PaperIntegrationService {
     public void reloadTranslation() {
         PaperTranslationDispatcher previous = translation;
         if (previous != null) previous.close();
-        translation = PaperTranslationDispatcher.create(plugin.getLunaChatConfig(), logger);
+        translation = PaperTranslationDispatcher.create(plugin.getLunaChatConfig(), logger, translationPreferences);
     }
 
     public List<TranslationPhraseBook.Entry> translationPhrases() {

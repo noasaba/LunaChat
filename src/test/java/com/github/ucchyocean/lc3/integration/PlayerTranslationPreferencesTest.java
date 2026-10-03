@@ -1,0 +1,52 @@
+package com.github.ucchyocean.lc3.integration;
+
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.logging.Logger;
+
+import static org.junit.Assert.*;
+
+public class PlayerTranslationPreferencesTest {
+    @Rule public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void languageAndTranslationSwitchPersistAndResetIndependently() throws Exception {
+        File file = new File(temporary.getRoot(), "translation-preferences.yml");
+        UUID player = UUID.randomUUID();
+        PlayerTranslationPreferences preferences = PlayerTranslationPreferences.open(file,
+                Logger.getLogger(getClass().getName()));
+
+        preferences.set(player, LanguageTag.of("en"));
+        preferences.setTranslationEnabled(player, false);
+
+        PlayerTranslationPreferences reloaded = PlayerTranslationPreferences.open(file,
+                Logger.getLogger(getClass().getName()));
+        assertEquals(Optional.of(LanguageTag.of("en")), reloaded.get(player));
+        assertFalse(reloaded.isTranslationEnabled(player));
+
+        assertTrue(reloaded.reset(player));
+        PlayerTranslationPreferences afterLanguageReset = PlayerTranslationPreferences.open(file,
+                Logger.getLogger(getClass().getName()));
+        assertTrue(afterLanguageReset.get(player).isEmpty());
+        assertFalse(afterLanguageReset.isTranslationEnabled(player));
+
+        afterLanguageReset.setTranslationEnabled(player, true);
+        PlayerTranslationPreferences afterEnable = PlayerTranslationPreferences.open(file,
+                Logger.getLogger(getClass().getName()));
+        assertTrue(afterEnable.isTranslationEnabled(player));
+        assertTrue(afterEnable.get(player).isEmpty());
+    }
+
+    @Test
+    public void unsetLanguageUsesClientLocaleAndExplicitSelectionOverridesIt() {
+        assertEquals("ja_jp", PlayerTranslationPreferences.languageOrClient(Optional.empty(), "ja_jp"));
+        assertEquals("en", PlayerTranslationPreferences.languageOrClient(
+                Optional.of(LanguageTag.of("en")), "ja_jp"));
+    }
+}

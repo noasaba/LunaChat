@@ -95,7 +95,7 @@ public class LunaChatMessageCommand {
             if (body.isEmpty()) { inviter.sendMessage(Messages.errmsgCommand()); return; }
             com.github.ucchyocean.lc3.LunaChatBukkit paper = (com.github.ucchyocean.lc3.LunaChatBukkit)LunaChat.getPlugin();
             paper.getIntegrationService().requestPrivate(bukkit.getPlayer().getUniqueId(),
-                    inviter.getName(), invitedName, body, bukkit.getPlayer().getLocale()).whenComplete((result, error) ->
+                    inviter.getName(), invitedName, body, paper.getIntegrationService().playerLanguage(bukkit.getPlayer())).whenComplete((result, error) ->
                 org.bukkit.Bukkit.getScheduler().runTask(paper, () -> {
                     paper.getLogger().fine("PM request completed: status=" + (error == null && result != null ? result.status() : "ERROR"));
                     if (error != null || result == null) {
