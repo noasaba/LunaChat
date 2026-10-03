@@ -1,6 +1,6 @@
 # Optional chat translation
 
-LunaChat 4.0.23 adds optional per-recipient translation on Paper. It is disabled
+LunaChat provides optional per-recipient translation on Paper. It is disabled
 by default. When disabled, LunaChat does not create a provider, HTTP client,
 translation executor, or cache. Translation is fail-open: provider errors,
 timeouts, rate limits, unsupported locales, and overload leave the original body
@@ -17,6 +17,10 @@ in provider error diagnostics. For example, an OpenAI-compatible endpoint uses:
 translation:
   enabled: true
   provider: openai-compatible
+  cache:
+    enabled: true
+    maximum-size: 10000
+    expire-after-days: 1 # -1 means no time-based expiration
   providers:
     openai-compatible:
       base-url: https://api.openai.com/v1
@@ -53,16 +57,31 @@ operation; direct REST adapters keep Velocity free of translation libraries.
 - Supported Minecraft locale mappings include `ja_jp`, `en_us`/`en_gb`,
   `ko_kr`, `zh_cn`/`zh_sg`, and `zh_tw`/`zh_hk`. Unsupported locales show the
   original. Same-language recipients do not invoke a provider.
-- The content cache is bounded to 10,000 entries for 24 hours by default,
-  keyed by normalized content, source/target language, provider, model, and
+- Successful translations are stored in `plugins/LunaChat/translation-cache.db`
+  (SQLite), so exact matching results are reused after Paper restarts. The key
+  includes normalized content, source/target language, provider, model, and
   prompt version. NFC, surrounding whitespace, and line endings are normalized;
-  letter case, punctuation, and internal spaces are preserved.
+  letter case, punctuation, and internal spaces are preserved. By default,
+  entries are retranslated after one day from the successful translation;
+  `translation.cache.expire-after-days: -1` disables age-based expiration and
+  capacity eviction (the database can then grow indefinitely). For finite
+  retention, `maximum-size` also evicts the oldest entries when full. Cache
+  reads and writes run off the server thread. A database initialization failure
+  falls back to memory for that Paper session; runtime cache I/O errors are
+  logged once and do not block translation delivery.
 - `plugins/LunaChat/translation-phrases.yml` is an editable exact-phrase list
   checked before both the cache and provider. Add `source`, `text`, `target`,
   and `translation` rows there for common phrases (for example `en` / `hi` /
-  `ja` / `こんにちは`) to avoid provider tokens entirely. It is not stored in
-  LunaChat's database. Custom phrase matching is case-sensitive and normalized
-  like the provider cache. Reload LunaChat after editing.
+  `ja` / `こんにちは`) to avoid provider tokens entirely. Admins can also edit
+  it in-game with `/lc translation phrase add <source> <target> <text...> --
+  <translation...>`, `/lc translation phrase remove <source> <target> <text...>`,
+  and `/lc translation phrase list [source] [target]` (permission:
+  `lunachat-admin.translation`). Changes are saved immediately and take effect
+  on that Paper server without a restart. The file is local to each Paper
+  server, so run the command on each backend or distribute the same file to
+  all backends. Phrase matching is case-sensitive and normalized like the
+  provider cache. Phrase entries remain in YAML, not in the translation DB;
+  manual file edits take effect after `/lc reload`.
 - No provider request is made when there are no recipients, all recipients
   share the source language, or all required translations are already cached or
   match the custom phrase file. Repeated recipient target locales share the

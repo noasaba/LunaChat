@@ -53,6 +53,8 @@ public class LunaChatCommand {
         commands.add(new ModCommand());
         commands.add(new OptionCommand());
         commands.add(new TemplateCommand());
+        TranslationCommand translationCommand = new TranslationCommand();
+        commands.add(translationCommand);
         commands.add(new SetCommand());
         helpCommand = new HelpCommand(commands);
         commands.add(helpCommand);
@@ -62,6 +64,7 @@ public class LunaChatCommand {
         commonCommands.add(new UnhideCommand());
         commonCommands.add(new DictionaryCommand());
         commonCommands.add(new DicCommand());
+        commonCommands.add(translationCommand);
         commonCommands.add(new ReloadCommand());
     }
 
@@ -151,7 +154,7 @@ public class LunaChatCommand {
                 }
             }
             for ( LunaChatSubCommand c : commonCommands ) {
-                if ( c.getCommandName().startsWith(arg) &&
+                if ( !commands.contains(c) && c.getCommandName().startsWith(arg) &&
                         sender.hasPermission(c.getPermissionNode()) ) {
                     coms.add(c.getCommandName());
                 }

@@ -2,8 +2,6 @@ package com.github.ucchyocean.lunachat.core.translation;
 
 import java.text.Normalizer;
 import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -24,7 +22,8 @@ public final class TranslationService implements AutoCloseable {
             int requestsPerMinute, int circuitFailureThreshold, Duration circuitOpenDuration) {
         public Config {
             if (cacheMaximumSize < 0) throw new IllegalArgumentException("cacheMaximumSize must be >= 0");
-            requirePositive(cacheTtl, "cacheTtl");
+            Objects.requireNonNull(cacheTtl, "cacheTtl");
+            if (cacheTtl.isNegative()) throw new IllegalArgumentException("cacheTtl must be >= 0");
             requirePositive(timeout, "timeout");
             if (executorThreads < 1 || queueCapacity < 1 || maximumConcurrentRequests < 1) {
                 throw new IllegalArgumentException("executor bounds must be positive");
@@ -51,14 +50,12 @@ public final class TranslationService implements AutoCloseable {
             return status == TranslationResult.Status.TRANSLATED;
         }
     }
-    private record CacheEntry(String translated, long expiresAtNanos) {}
-
     private final TranslationProvider provider;
     private final Config config;
+    private final TranslationCache cache;
     private final ThreadPoolExecutor executor;
     private final Semaphore concurrency;
     private final ConcurrentHashMap<Key, CompletableFuture<Outcome>> inFlight = new ConcurrentHashMap<>();
-    private final Map<Key, CacheEntry> cache = new LinkedHashMap<>(16, 0.75f, true);
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Object guard = new Object();
     private double rateTokens;
@@ -67,8 +64,13 @@ public final class TranslationService implements AutoCloseable {
     private long circuitOpenUntilNanos;
 
     public TranslationService(TranslationProvider provider, Config config) {
+        this(provider, config, new InMemoryTranslationCache(config.cacheMaximumSize()));
+    }
+
+    public TranslationService(TranslationProvider provider, Config config, TranslationCache cache) {
         this.provider = Objects.requireNonNull(provider, "provider");
         this.config = Objects.requireNonNull(config, "config");
+        this.cache = Objects.requireNonNull(cache, "cache");
         this.concurrency = new Semaphore(config.maximumConcurrentRequests());
         this.rateTokens = config.requestsPerMinute();
         ThreadFactory factory = task -> {
@@ -96,18 +98,10 @@ public final class TranslationService implements AutoCloseable {
 
         String normalized = normalize(request.text());
         Key key = new Key(normalized, request.sourceLanguage(), request.targetLanguage(), request.profile());
-        String cached = cacheGet(key);
-        if (cached != null) return CompletableFuture.completedFuture(TranslationResult.translated(cached));
 
         CompletableFuture<Outcome> flight = new CompletableFuture<>();
         CompletableFuture<Outcome> existing = inFlight.putIfAbsent(key, flight);
         if (existing != null) return forRequest(existing, request.text());
-
-        TranslationResult.Status rejection = admissionRejection();
-        if (rejection != null) {
-            finish(key, flight, new Outcome(null, rejection));
-            return forRequest(flight, request.text());
-        }
 
         TranslationRequest normalizedRequest = new TranslationRequest(normalized, request.sourceLanguage(),
                 request.targetLanguage(), request.profile());
@@ -122,6 +116,26 @@ public final class TranslationService implements AutoCloseable {
     private void translateOnWorker(Key key, TranslationRequest request, CompletableFuture<Outcome> flight) {
         if (closed.get()) {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED));
+            return;
+        }
+        TranslationCache.Key cacheKey = cacheKey(key);
+        TranslationCache.Entry cached = null;
+        try {
+            cached = cache.get(cacheKey);
+        } catch (RuntimeException ignored) {
+            // A cache outage must not prevent a provider translation.
+        }
+        if (cached != null) {
+            long ttlMillis = config.cacheTtl().toMillis();
+            if (ttlMillis == 0 || System.currentTimeMillis() - cached.storedAtMillis() < ttlMillis) {
+                finish(key, flight, new Outcome(cached.translatedText(), TranslationResult.Status.TRANSLATED));
+                return;
+            }
+            try { cache.remove(cacheKey); } catch (RuntimeException ignored) {}
+        }
+        TranslationResult.Status rejection = admissionRejection();
+        if (rejection != null) {
+            finish(key, flight, new Outcome(null, rejection));
             return;
         }
         if (!concurrency.tryAcquire()) {
@@ -145,7 +159,10 @@ public final class TranslationService implements AutoCloseable {
             }
             translated = normalize(translated);
             recordSuccess();
-            cachePut(key, translated);
+            try { cache.put(cacheKey, translated, System.currentTimeMillis()); }
+            catch (RuntimeException ignored) {
+                // A cache write failure must not discard a successful translation.
+            }
             finish(key, flight, new Outcome(translated, TranslationResult.Status.TRANSLATED));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -215,24 +232,9 @@ public final class TranslationService implements AutoCloseable {
         return CompletableFuture.completedFuture(TranslationResult.original(text, status));
     }
 
-    private synchronized String cacheGet(Key key) {
-        CacheEntry entry = cache.get(key);
-        if (entry == null) return null;
-        if (System.nanoTime() >= entry.expiresAtNanos()) {
-            cache.remove(key);
-            return null;
-        }
-        cache.put(key, new CacheEntry(entry.translated(), System.nanoTime() + config.cacheTtl().toNanos()));
-        return entry.translated();
-    }
-
-    private synchronized void cachePut(Key key, String translated) {
-        if (config.cacheMaximumSize() == 0) return;
-        long expiresAt = System.nanoTime() + config.cacheTtl().toNanos();
-        cache.put(key, new CacheEntry(translated, expiresAt));
-        while (cache.size() > config.cacheMaximumSize()) {
-            cache.remove(cache.keySet().iterator().next());
-        }
+    private static TranslationCache.Key cacheKey(Key key) {
+        return new TranslationCache.Key(key.text(), key.source().value(), key.target().value(),
+                key.profile().provider(), key.profile().model(), key.profile().promptVersion());
     }
 
     private static String normalize(String text) {
@@ -259,6 +261,6 @@ public final class TranslationService implements AutoCloseable {
         executor.shutdownNow();
         inFlight.forEach((key, future) -> finish(key, future,
                 new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED)));
-        synchronized (this) { cache.clear(); }
+        cache.close();
     }
 }

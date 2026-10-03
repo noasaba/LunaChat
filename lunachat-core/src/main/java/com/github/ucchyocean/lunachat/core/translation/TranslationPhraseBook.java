@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.List;
 
 /** Exact, administrator-authored translations that take precedence over provider calls. */
 public final class TranslationPhraseBook {
@@ -23,9 +24,9 @@ public final class TranslationPhraseBook {
     private record Key(String text, LanguageTag source, LanguageTag target) {}
 
     private static final TranslationPhraseBook EMPTY = new TranslationPhraseBook(Map.of());
-    private final Map<Key, String> phrases;
+    private final Map<Key, Entry> phrases;
 
-    private TranslationPhraseBook(Map<Key, String> phrases) {
+    private TranslationPhraseBook(Map<Key, Entry> phrases) {
         this.phrases = Map.copyOf(phrases);
     }
 
@@ -36,10 +37,10 @@ public final class TranslationPhraseBook {
     public static TranslationPhraseBook of(Collection<Entry> entries) {
         Objects.requireNonNull(entries, "entries");
         if (entries.isEmpty()) return EMPTY;
-        Map<Key, String> phrases = new LinkedHashMap<>();
+        Map<Key, Entry> phrases = new LinkedHashMap<>();
         for (Entry entry : entries) {
             Objects.requireNonNull(entry, "entry");
-            phrases.put(new Key(entry.text(), entry.source(), entry.target()), entry.translation());
+            phrases.put(new Key(entry.text(), entry.source(), entry.target()), entry);
         }
         return new TranslationPhraseBook(phrases);
     }
@@ -48,11 +49,16 @@ public final class TranslationPhraseBook {
         Objects.requireNonNull(text, "text");
         Objects.requireNonNull(source, "source");
         Objects.requireNonNull(target, "target");
-        return phrases.get(new Key(normalize(text), source, target));
+        Entry entry = phrases.get(new Key(normalize(text), source, target));
+        return entry == null ? null : entry.translation();
     }
 
     public boolean isEmpty() {
         return phrases.isEmpty();
+    }
+
+    public List<Entry> entries() {
+        return List.copyOf(phrases.values());
     }
 
     private static String normalize(String text) {

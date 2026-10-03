@@ -9,6 +9,7 @@ import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
 import com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook;
 import com.github.ucchyocean.lunachat.core.translation.TranslationRequest;
 import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
+import com.github.ucchyocean.lunachat.core.translation.TranslationCache;
 import com.github.ucchyocean.lunachat.core.translation.TranslationService;
 import com.github.ucchyocean.lunachat.integration.translation.provider.DeepLTranslationProvider;
 import com.github.ucchyocean.lunachat.integration.translation.provider.GeminiTranslationProvider;
@@ -19,9 +20,14 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Collection;
@@ -37,7 +43,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     private final LunaChatConfig config;
     private final TranslationService service;
     private final TranslationProfile profile;
-    private final TranslationPhraseBook phraseBook;
+    private volatile TranslationPhraseBook phraseBook;
 
     private static final class DeliveryQueue {
         private long issued;
@@ -152,9 +158,25 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                     Duration.ofMillis(config.getTranslationCacheExpireMillis()), timeout,
                     config.getTranslationThreads(), config.getTranslationQueueCapacity(),
                     config.getTranslationMaximumConcurrentRequests(), 120, 5, Duration.ofSeconds(30));
+            TranslationService service;
+            LunaChatBukkit plugin = LunaChatBukkit.getInstance();
+            if (config.isTranslationCacheEnabled() && plugin != null) {
+                try {
+                    int databaseLimit = serviceConfig.cacheTtl().isZero() ? 0 : cacheSize;
+                    TranslationCache cache = new SqliteTranslationCache(
+                            new File(plugin.getDataFolder(), "translation-cache.db"), databaseLimit);
+                    service = new TranslationService(provider, serviceConfig,
+                            new LoggingTranslationCache(cache, logger));
+                } catch (java.sql.SQLException databaseUnavailable) {
+                    logger.warning("LunaChat translation database cache is unavailable; using memory cache for this session.");
+                    service = new TranslationService(provider, serviceConfig);
+                }
+            } else {
+                service = new TranslationService(provider, serviceConfig);
+            }
             logger.info("LunaChat translation enabled: provider=" + providerId + " (credentials "
                     + (requiresCredential(providerId) ? "configured" : "not required") + ")");
-            return new PaperTranslationDispatcher(config, new TranslationService(provider, serviceConfig),
+            return new PaperTranslationDispatcher(config, service,
                     new TranslationProfile(providerId, model, "lunachat-translation-v1"), phraseBook);
         } catch (RuntimeException invalid) {
             logger.warning("LunaChat translation could not initialize; messages remain untranslated ("
@@ -177,19 +199,23 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     private static TranslationPhraseBook loadPhraseBook(Logger logger) {
+        return TranslationPhraseBook.of(loadPhraseEntries(logger));
+    }
+
+    static List<TranslationPhraseBook.Entry> loadPhraseEntries(Logger logger) {
         LunaChatBukkit plugin = LunaChatBukkit.getInstance();
-        if (plugin == null) return TranslationPhraseBook.empty();
+        if (plugin == null) return List.of();
         File file = new File(plugin.getDataFolder(), "translation-phrases.yml");
         if (!file.isFile()) {
             try {
                 plugin.saveResource("translation-phrases.yml", false);
             } catch (RuntimeException missingResource) {
                 logger.warning("LunaChat could not create translation-phrases.yml; custom phrase mappings are disabled.");
-                return TranslationPhraseBook.empty();
+                return List.of();
             }
         }
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
-        java.util.ArrayList<TranslationPhraseBook.Entry> entries = new java.util.ArrayList<>();
+        ArrayList<TranslationPhraseBook.Entry> entries = new ArrayList<>();
         int invalid = 0;
         for (Map<?, ?> row : yaml.getMapList("phrases")) {
             try {
@@ -202,7 +228,40 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             }
         }
         if (invalid > 0) logger.warning("LunaChat ignored " + invalid + " invalid translation phrase mapping(s).");
-        return TranslationPhraseBook.of(entries);
+        return List.copyOf(entries);
+    }
+
+    static void savePhraseEntries(Logger logger, Collection<TranslationPhraseBook.Entry> entries) throws IOException {
+        LunaChatBukkit plugin = LunaChatBukkit.getInstance();
+        if (plugin == null) throw new IOException("LunaChat is not initialized");
+        File file = new File(plugin.getDataFolder(), "translation-phrases.yml");
+        File parent = file.getAbsoluteFile().getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new IOException("Could not create LunaChat data directory");
+        }
+        YamlConfiguration yaml = new YamlConfiguration();
+        ArrayList<Map<String, String>> rows = new ArrayList<>();
+        for (TranslationPhraseBook.Entry entry : entries) {
+            rows.add(Map.of("source", entry.source().value(), "text", entry.text(),
+                    "target", entry.target().value(), "translation", entry.translation()));
+        }
+        yaml.set("phrases", rows);
+        File temporary = File.createTempFile("translation-phrases-", ".yml", parent);
+        try {
+            yaml.save(temporary);
+            try {
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary.toPath());
+        }
+    }
+
+    void reloadPhraseBook(Logger logger) {
+        phraseBook = TranslationPhraseBook.of(loadPhraseEntries(logger));
     }
 
     private static String environment(String name) {

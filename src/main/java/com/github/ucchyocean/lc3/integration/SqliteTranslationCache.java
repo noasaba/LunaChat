@@ -1,0 +1,115 @@
+package com.github.ucchyocean.lc3.integration;
+
+import com.github.ucchyocean.lunachat.core.translation.TranslationCache;
+
+import java.io.File;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+
+/** SQLite-backed cache local to one Paper server. */
+final class SqliteTranslationCache implements TranslationCache {
+    private static final String COLUMNS = "source_text, source_language, target_language, provider, model, prompt_version";
+    private final Connection connection;
+    private final int maximumSize;
+
+    SqliteTranslationCache(File file, int maximumSize) throws SQLException {
+        if (maximumSize < 0) throw new IllegalArgumentException("maximumSize must be >= 0");
+        File parent = file.getAbsoluteFile().getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new SQLException("Could not create translation cache directory");
+        }
+        this.maximumSize = maximumSize;
+        try {
+            Class.forName("org.sqlite.JDBC");
+            connection = DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA busy_timeout = 5000");
+                statement.execute("PRAGMA journal_mode = WAL");
+                statement.execute("PRAGMA synchronous = NORMAL");
+                statement.execute("CREATE TABLE IF NOT EXISTS translation_cache ("
+                        + "source_text TEXT NOT NULL, source_language TEXT NOT NULL, target_language TEXT NOT NULL, "
+                        + "provider TEXT NOT NULL, model TEXT NOT NULL, prompt_version TEXT NOT NULL, "
+                        + "translated_text TEXT NOT NULL, stored_at_ms INTEGER NOT NULL, "
+                        + "PRIMARY KEY (" + COLUMNS + "))");
+                statement.execute("CREATE INDEX IF NOT EXISTS translation_cache_age "
+                        + "ON translation_cache (stored_at_ms)");
+            }
+        } catch (ClassNotFoundException | SQLException failure) {
+            throw new SQLException("Could not initialize translation cache database", failure);
+        }
+    }
+
+    @Override
+    public synchronized Entry get(Key key) {
+        String sql = "SELECT translated_text, stored_at_ms FROM translation_cache WHERE " + predicates();
+        try (PreparedStatement query = connection.prepareStatement(sql)) {
+            bindKey(query, key);
+            try (ResultSet result = query.executeQuery()) {
+                return result.next() ? new Entry(result.getString(1), result.getLong(2)) : null;
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not read translation cache", failure);
+        }
+    }
+
+    @Override
+    public synchronized void put(Key key, String translatedText, long storedAtMillis) {
+        String sql = "INSERT INTO translation_cache (" + COLUMNS
+                + ", translated_text, stored_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                + "ON CONFLICT (" + COLUMNS + ") DO UPDATE SET "
+                + "translated_text = excluded.translated_text, stored_at_ms = excluded.stored_at_ms";
+        try (PreparedStatement insert = connection.prepareStatement(sql)) {
+            bindKey(insert, key);
+            insert.setString(7, translatedText);
+            insert.setLong(8, storedAtMillis);
+            insert.executeUpdate();
+            if (maximumSize > 0) {
+                try (PreparedStatement evict = connection.prepareStatement(
+                        "DELETE FROM translation_cache WHERE rowid NOT IN "
+                                + "(SELECT rowid FROM translation_cache ORDER BY stored_at_ms DESC, rowid DESC LIMIT ?)")) {
+                    evict.setInt(1, maximumSize);
+                    evict.executeUpdate();
+                }
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not write translation cache", failure);
+        }
+    }
+
+    @Override
+    public synchronized void remove(Key key) {
+        try (PreparedStatement delete = connection.prepareStatement(
+                "DELETE FROM translation_cache WHERE " + predicates())) {
+            bindKey(delete, key);
+            delete.executeUpdate();
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not remove translation cache entry", failure);
+        }
+    }
+
+    private static String predicates() {
+        return "source_text = ? AND source_language = ? AND target_language = ? AND provider = ? AND model = ? AND prompt_version = ?";
+    }
+
+    private static void bindKey(PreparedStatement statement, Key key) throws SQLException {
+        statement.setString(1, key.text());
+        statement.setString(2, key.source());
+        statement.setString(3, key.target());
+        statement.setString(4, key.provider());
+        statement.setString(5, key.model());
+        statement.setString(6, key.promptVersion());
+    }
+
+    @Override
+    public synchronized void close() {
+        try {
+            connection.close();
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not close translation cache database", failure);
+        }
+    }
+}

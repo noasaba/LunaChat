@@ -16,7 +16,7 @@ public class PluginMetadataTest {
                     "lunachat:", "aliases: [ch, lc]", "tell:", "aliases: [msg, message, m, t]",
                     "reply:", "aliases: [r]", "japanize:", "aliases: [jp]",
                     "lunachat.command:", "lunachat.message:", "lunachat.reply:",
-                    "lunachat.japanize:", "lunachat-admin:" }) {
+                    "lunachat.japanize:", "lunachat-admin.translation:", "lunachat-admin:" }) {
                 assertTrue("missing plugin.yml declaration: " + expected, metadata.contains(expected));
             }
         }
@@ -28,9 +28,9 @@ public class PluginMetadataTest {
             for (String command : new String[] {
                     "join", "leave", "list", "invite", "accept", "deny", "kick", "ban", "pardon",
                     "mute", "unmute", "hide", "unhide", "info", "log", "create", "remove", "format",
-                    "moderator", "option", "template", "set", "dictionary", "reload", "help" }) {
+                    "moderator", "option", "template", "set", "dictionary", "translation", "reload", "help" }) {
                 String permission = switch (command) {
-                    case "template", "set", "dictionary", "reload" -> "lunachat-admin." + command + ":";
+                    case "template", "set", "dictionary", "translation", "reload" -> "lunachat-admin." + command + ":";
                     default -> "lunachat." + command + ":";
                 };
                 assertTrue("missing permission declaration: " + permission, metadata.contains(permission));

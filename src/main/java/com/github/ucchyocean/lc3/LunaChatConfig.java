@@ -281,8 +281,15 @@ public class LunaChatConfig {
                 config.getInt("translation.executor.maximum-concurrent-requests", 4), 1, 64);
         translationCacheEnabled = config.getBoolean("translation.cache.enabled", true);
         translationCacheMaximumSize = bounded(config.getInt("translation.cache.maximum-size", 10000), 1, 1000000);
-        translationCacheExpireMillis = durationMillis(config.getString("translation.cache.expire-after-access", "24h"),
-                24L * 60 * 60 * 1000);
+        if (config.contains("translation.cache.expire-after-days")) {
+            long days = config.getInt("translation.cache.expire-after-days", 1);
+            translationCacheExpireMillis = days == -1 ? 0L
+                    : days >= 1 && days <= 36500 ? days * 24L * 60 * 60 * 1000 : 24L * 60 * 60 * 1000;
+        } else {
+            // Keep existing installations' expire-after-access setting working during migration.
+            translationCacheExpireMillis = durationMillis(
+                    config.getString("translation.cache.expire-after-access", "24h"), 24L * 60 * 60 * 1000);
+        }
         translationDeepLKeyEnv = config.getString("translation.providers.deepl.api-key-env", "DEEPL_AUTH_KEY");
         translationGoogleKeyEnv = config.getString("translation.providers.google.api-key-env", "GOOGLE_TRANSLATE_API_KEY");
         translationOpenAiKeyEnv = config.getString("translation.providers.openai.api-key-env", "OPENAI_API_KEY");

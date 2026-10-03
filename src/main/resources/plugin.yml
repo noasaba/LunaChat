@@ -40,6 +40,7 @@ commands:
            /<command> format [channel] (format...) - set the message format of the channel.
            /<command> moderator [channel] (player...) - set the specified player as the moderator.
            /<command> dictionary (add (word) (value)|remove (word)) - add/remove the word into the japanize dictionary.
+           /<command> translation phrase add|remove|list ... - manage exact translation phrases.
            /<command> option (key=value...) - set the options of the channel.
            /<command> template (number) (template...) - set the template of the message format.
            /<command> set default (player) [channel] - set the channel to which the specified player speaks to the specified channel.
@@ -237,6 +238,9 @@ permissions:
   lunachat-admin.dictionary:
     description: dictionary command permission
     default: op
+  lunachat-admin.translation:
+    description: translation phrase command permission
+    default: op
   lunachat-admin.set:
     description: set command permission
     default: op
@@ -258,6 +262,7 @@ permissions:
       lunachat-admin.listen-all-channels: true
       lunachat-admin.template: true
       lunachat-admin.dictionary: true
+      lunachat-admin.translation: true
       lunachat-admin.set: true
       lunachat-admin.reload: true
       lunachat-admin.japanize-other: true

@@ -9,6 +9,8 @@ import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lunachat.api.*;
 import com.github.ucchyocean.lunachat.core.InMemoryChannelDirectory;
 import com.github.ucchyocean.lunachat.core.IntegrationRuntime;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.ServicePriority;
@@ -16,6 +18,7 @@ import org.bukkit.plugin.ServicePriority;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.io.IOException;
 import java.util.Set;
 import java.util.List;
 import java.util.UUID;
@@ -380,5 +383,31 @@ public final class PaperIntegrationService {
         PaperTranslationDispatcher previous = translation;
         if (previous != null) previous.close();
         translation = PaperTranslationDispatcher.create(plugin.getLunaChatConfig(), logger);
+    }
+
+    public List<TranslationPhraseBook.Entry> translationPhrases() {
+        return PaperTranslationDispatcher.loadPhraseEntries(logger);
+    }
+
+    public void addTranslationPhrase(TranslationPhraseBook.Entry entry) throws IOException {
+        List<TranslationPhraseBook.Entry> entries = new java.util.ArrayList<>(translationPhrases());
+        entries.removeIf(existing -> existing.source().equals(entry.source())
+                && existing.target().equals(entry.target()) && existing.text().equals(entry.text()));
+        entries.add(entry);
+        PaperTranslationDispatcher.savePhraseEntries(logger, entries);
+        PaperTranslationDispatcher currentTranslation = translation;
+        if (currentTranslation != null) currentTranslation.reloadPhraseBook(logger);
+    }
+
+    public boolean removeTranslationPhrase(LanguageTag source, LanguageTag target, String text) throws IOException {
+        TranslationPhraseBook.Entry key = new TranslationPhraseBook.Entry(source, text, target, "remove");
+        List<TranslationPhraseBook.Entry> entries = new java.util.ArrayList<>(translationPhrases());
+        boolean removed = entries.removeIf(existing -> existing.source().equals(key.source())
+                && existing.target().equals(key.target()) && existing.text().equals(key.text()));
+        if (!removed) return false;
+        PaperTranslationDispatcher.savePhraseEntries(logger, entries);
+        PaperTranslationDispatcher currentTranslation = translation;
+        if (currentTranslation != null) currentTranslation.reloadPhraseBook(logger);
+        return true;
     }
 }

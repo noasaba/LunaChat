@@ -49,7 +49,7 @@ class TranslationServiceTest {
     }
 
     @Test
-    void cacheTtlExpiresAfterAccessRatherThanAfterInsertion() throws Exception {
+    void cacheTtlExpiresAfterConfiguredAgeRatherThanAfterAccess() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         TranslationService.Config ttlConfig = new TranslationService.Config(8, Duration.ofMillis(500),
                 Duration.ofSeconds(2), 1, 4, 1, 0, 5, Duration.ofSeconds(1));
@@ -62,7 +62,7 @@ class TranslationServiceTest {
             assertEquals("translated", service.translate(request("ttl", EN, JA)).join().text());
             Thread.sleep(300);
             assertEquals("translated", service.translate(request("ttl", EN, JA)).join().text());
-            assertEquals(1, calls.get(), "each cache hit must refresh the expiration deadline");
+            assertEquals(2, calls.get(), "cache age starts when the translation is stored, not when accessed");
         }
     }
 
