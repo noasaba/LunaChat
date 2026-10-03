@@ -35,8 +35,15 @@ Available providers are `deepl`, `google`, `openai`, `gemini`, `deepseek`,
 `ollama`, and `openai-compatible`. OpenAI, DeepSeek, and Ollama share one
 OpenAI-compatible adapter. Ollama needs no API key. Google uses the Cloud
 Translation Basic v2 API-key REST endpoint; service-account OAuth is not part
-of this initial adapter. Configure keys in the service environment before
-starting Paper. Do not put keys in shared configuration or logs.
+of this initial adapter. Gemini uses Google's `generateContent` API and reads
+`GEMINI_API_KEY` by default; its default model is `gemini-3.5-flash-lite`.
+Existing configurations naming a retired `gemini-2.0-*` model are upgraded to
+that default at runtime.
+Gemini 3 models use minimal thinking for Flash-Lite and low thinking for other
+models to reduce latency and token use. The adapter leaves temperature at the
+model default, bounds generated output based on input length, and rejects
+truncated or non-normal completions. Configure keys in the service environment
+before starting Paper. Do not put keys in shared configuration or logs.
 
 The implementation uses JDK `HttpClient` and the Gson dependency already
 shaded by LunaChat. The official provider SDKs and LangChain4j would add larger

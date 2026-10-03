@@ -301,7 +301,10 @@ public class LunaChatConfig {
         translationOpenAiKeyEnv = config.getString("translation.providers.openai.api-key-env", "OPENAI_API_KEY");
         translationOpenAiModel = config.getString("translation.providers.openai.model", "gpt-4o-mini");
         translationGeminiKeyEnv = config.getString("translation.providers.gemini.api-key-env", "GEMINI_API_KEY");
-        translationGeminiModel = config.getString("translation.providers.gemini.model", "gemini-2.0-flash");
+        translationGeminiModel = config.getString("translation.providers.gemini.model", "gemini-3.5-flash-lite").trim();
+        if (translationGeminiModel.isBlank() || translationGeminiModel.startsWith("gemini-2.0-")) {
+            translationGeminiModel = "gemini-3.5-flash-lite";
+        }
         translationDeepSeekKeyEnv = config.getString("translation.providers.deepseek.api-key-env", "DEEPSEEK_API_KEY");
         translationDeepSeekModel = config.getString("translation.providers.deepseek.model", "deepseek-chat");
         translationOllamaBaseUrl = config.getString("translation.providers.ollama.base-url", "http://127.0.0.1:11434");

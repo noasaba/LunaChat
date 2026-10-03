@@ -150,7 +150,7 @@ translation:
       model: gpt-4o-mini
     gemini:
       api-key-env: GEMINI_API_KEY
-      model: gemini-2.0-flash
+      model: gemini-3.5-flash-lite
     deepseek:
       api-key-env: DEEPSEEK_API_KEY
       model: deepseek-chat

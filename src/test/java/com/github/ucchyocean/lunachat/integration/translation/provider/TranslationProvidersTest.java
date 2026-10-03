@@ -17,6 +17,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,6 +26,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -76,10 +78,12 @@ public class TranslationProvidersTest {
         assertEquals("Bearer local-secret", lastAuthorization.get());
 
         response.set(body -> geminiResponse("Translated " + markers(body)));
-        String gemini = new GeminiTranslationProvider(client, endpoint, "local-secret", Duration.ofSeconds(2))
+        String gemini = new GeminiTranslationProvider(client, endpoint, "local-secret", "gemini-3.5-flash-lite",
+                Duration.ofSeconds(2))
                 .translate(request).toCompletableFuture().join();
         assertEquals("Translated https://example.test/path /home spawn minecraft:stone", gemini);
         assertEquals("local-secret", lastGoogleKey.get());
+        assertGeminiRequestUsesCurrentSafeDefaults(lastRequest.get());
 
         response.set(body -> deepLResponse("Translated " + markers(body)));
         String deepL = new DeepLTranslationProvider(client, endpoint, "local-secret", Duration.ofSeconds(2))
@@ -135,6 +139,36 @@ public class TranslationProvidersTest {
         assertTrue(!lastRequest.get().contains("secret-do-not-copy"));
     }
 
+    @Test
+    public void geminiIgnoresThoughtPartsAndRejectsTruncatedResponses() {
+        response.set(body -> geminiResponseWithFinishReason(
+                List.of(Map.of("text", "not for chat", "thought", true),
+                        Map.of("text", "翻訳済み " + markers(body))), "STOP"));
+        String translated = new GeminiTranslationProvider(HttpClient.newHttpClient(), endpoint, "local-secret",
+                "gemini-3.5-flash-lite", Duration.ofSeconds(2)).translate(request()).toCompletableFuture().join();
+        assertEquals("翻訳済み https://example.test", translated);
+
+        response.set(body -> geminiResponseWithFinishReason(List.of(Map.of("text", "途中まで")), "MAX_TOKENS"));
+        try {
+            new GeminiTranslationProvider(HttpClient.newHttpClient(), endpoint, "local-secret",
+                    "gemini-3.5-flash-lite", Duration.ofSeconds(2)).translate(request()).toCompletableFuture().join();
+            fail("truncated Gemini output must not be accepted as a translation");
+        } catch (CompletionException expected) {
+            assertTrue(expected.getCause().getMessage().contains("finishReason=MAX_TOKENS"));
+        }
+    }
+
+    @Test
+    public void geminiDoesNotSendGeminiThreeThinkingSettingsToOlderModels() {
+        response.set(body -> geminiResponse("翻訳済み " + markers(body)));
+        new GeminiTranslationProvider(HttpClient.newHttpClient(), endpoint, "local-secret", "gemini-2.5-flash",
+                Duration.ofSeconds(2)).translate(request()).toCompletableFuture().join();
+        JsonObject payload = new JsonParser().parse(lastRequest.get()).getAsJsonObject();
+        JsonObject generation = payload.getAsJsonObject("generationConfig");
+        assertFalse(generation.has("thinkingConfig"));
+        assertEquals(512, generation.get("maxOutputTokens").getAsInt());
+    }
+
     private static TranslationRequest request() {
         return new TranslationRequest("open https://example.test", LanguageTag.of("ja"), LanguageTag.of("en"),
                 new TranslationProfile("mock", "mock", "test"));
@@ -166,19 +200,39 @@ public class TranslationProvidersTest {
     }
 
     private static String geminiResponse(String text) {
+        return geminiResponseWithFinishReason(List.of(Map.of("text", text)), null);
+    }
+
+    private static String geminiResponseWithFinishReason(List<Map<String, ?>> responseParts, String finishReason) {
         JsonObject root = new JsonObject();
         JsonArray candidates = new JsonArray();
         JsonObject candidate = new JsonObject();
         JsonObject content = new JsonObject();
         JsonArray parts = new JsonArray();
-        JsonObject part = new JsonObject();
-        part.addProperty("text", text);
-        parts.add(part);
+        for (Map<String, ?> responsePart : responseParts) {
+            JsonObject part = new JsonObject();
+            responsePart.forEach((key, value) -> {
+                if (value instanceof Boolean bool) part.addProperty(key, bool);
+                else part.addProperty(key, String.valueOf(value));
+            });
+            parts.add(part);
+        }
         content.add("parts", parts);
         candidate.add("content", content);
+        if (finishReason != null) candidate.addProperty("finishReason", finishReason);
         candidates.add(candidate);
         root.add("candidates", candidates);
         return root.toString();
+    }
+
+    private static void assertGeminiRequestUsesCurrentSafeDefaults(String body) {
+        JsonObject payload = new JsonParser().parse(body).getAsJsonObject();
+        assertTrue(payload.has("systemInstruction"));
+        assertEquals("user", payload.getAsJsonArray("contents").get(0).getAsJsonObject().get("role").getAsString());
+        JsonObject generation = payload.getAsJsonObject("generationConfig");
+        assertFalse("Gemini 3 should use its recommended default temperature", generation.has("temperature"));
+        assertEquals(512, generation.get("maxOutputTokens").getAsInt());
+        assertEquals("minimal", generation.getAsJsonObject("thinkingConfig").get("thinkingLevel").getAsString());
     }
 
     private static String deepLResponse(String text) {

@@ -97,4 +97,20 @@ public class PaperTranslationDispatcherTest {
         assertEquals(47, config.getTranslationCacheMaximumTextLength());
         assertEquals(9, config.getTranslationRequestsPerMinute());
     }
+
+    @Test
+    public void defaultsGeminiToTheCurrentFlashLiteModel() throws Exception {
+        Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
+                "translation:\n  providers:\n    gemini:\n      api-key-env: GEMINI_API_KEY\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
+        assertEquals("gemini-3.5-flash-lite", config.getTranslationGeminiModel());
+    }
+
+    @Test
+    public void migratesRetiredGeminiTwoModelFromExistingConfig() throws Exception {
+        Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
+                "translation:\n  providers:\n    gemini:\n      model: gemini-2.0-flash\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
+        assertEquals("gemini-3.5-flash-lite", config.getTranslationGeminiModel());
+    }
 }
