@@ -4,7 +4,7 @@ import com.github.ucchyocean.lc3.LunaChatConfig;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook;
 import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
-import com.github.ucchyocean.lunachat.core.translation.TranslationRequest;
+import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
 import com.github.ucchyocean.lunachat.core.translation.TranslationService;
 import org.junit.Test;
 import org.junit.Rule;
@@ -54,7 +54,47 @@ public class PaperTranslationDispatcherTest {
                         new TranslationProfile("test", "model", "test"), phrases)) {
             assertEquals("こんにちは", dispatcher.translate("hi", LanguageTag.of("en"), LanguageTag.of("ja"))
                     .join().text());
-            assertEquals(0, providerCalls.get());
         }
+        assertEquals(0, providerCalls.get());
+    }
+
+    @Test
+    public void externalApiTranslationUsesTheSameRateLimitAndSkipsUrlOnlyMessages() throws Exception {
+        Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
+                "translation:\n  maximum-message-length: 512\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
+        AtomicInteger providerCalls = new AtomicInteger();
+        TranslationService.Config limited = new TranslationService.Config(32, 128,
+                java.time.Duration.ofMinutes(5), java.time.Duration.ofSeconds(1),
+                1, 8, 1, 1, 5, java.time.Duration.ofSeconds(1));
+        try (TranslationService service = new TranslationService(request -> {
+            providerCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("translated");
+        }, limited);
+                PaperTranslationDispatcher dispatcher = new PaperTranslationDispatcher(config, service,
+                        new TranslationProfile("test", "model", "test"), TranslationPhraseBook.empty())) {
+            TranslationResult linkOnly = dispatcher.translate("https://example.test/a?x=1",
+                    LanguageTag.of("en"), LanguageTag.of("ja")).join();
+            assertEquals("https://example.test/a?x=1", linkOnly.text());
+            assertEquals(TranslationResult.Status.SKIPPED_NO_TRANSLATABLE_TEXT, linkOnly.status());
+
+            assertEquals("translated", dispatcher.translate("Discord hello", LanguageTag.of("en"),
+                    LanguageTag.of("ja")).join().text());
+            TranslationResult rateLimited = dispatcher.translate("Discord another", LanguageTag.of("en"),
+                    LanguageTag.of("ja")).join();
+            assertEquals("Discord another", rateLimited.text());
+            assertEquals(TranslationResult.Status.FALLBACK_RATE_LIMITED, rateLimited.status());
+            assertEquals(1, providerCalls.get());
+        }
+    }
+
+    @Test
+    public void parsesPerPaperTranslationCacheAndRateLimits() throws Exception {
+        Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
+                "translation:\n  cache:\n    maximum-text-length: 47\n"
+                        + "  rate-limit:\n    requests-per-minute: 9\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
+        assertEquals(47, config.getTranslationCacheMaximumTextLength());
+        assertEquals(9, config.getTranslationRequestsPerMinute());
     }
 }

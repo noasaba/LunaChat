@@ -20,7 +20,10 @@ translation:
   cache:
     enabled: true
     maximum-size: 10000
+    maximum-text-length: 128
     expire-after-days: 1 # -1 means no time-based expiration
+  rate-limit:
+    requests-per-minute: 30 # per Paper server; 0 disables the limit
   providers:
     openai-compatible:
       base-url: https://api.openai.com/v1
@@ -69,6 +72,10 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   reads and writes run off the server thread. A database initialization failure
   falls back to memory for that Paper session; runtime cache I/O errors are
   logged once and do not block translation delivery.
+- Only bodies up to `translation.cache.maximum-text-length` Unicode code points
+  (128 by default) are cached. Longer bodies are still translated but never
+  read from or written to the cache, which avoids accumulating unlikely exact
+  matches when retention is unlimited.
 - `plugins/LunaChat/translation-phrases.yml` is an editable exact-phrase list
   checked before both the cache and provider. Add `source`, `text`, `target`,
   and `translation` rows there for common phrases (for example `en` / `hi` /
@@ -90,8 +97,12 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   four workers/concurrent requests, and a 128-job queue. A bounded global
   recipient delivery queue preserves each recipient's message order while a
   translation is pending; after the bounded queue fills, later messages fall
-  back to the original rather than accumulating. No unbounded retry occurs; a
-  rate limiter and short circuit breaker protect provider costs.
+  back to the original rather than accumulating. `translation.rate-limit.requests-per-minute`
+  defaults to 30 provider requests per minute on each Paper server (`0` disables
+  it). It counts cache misses after identical in-flight requests have been
+  coalesced; the token bucket permits a burst up to the configured limit. On
+  exhaustion, the message is delivered in its original language without
+  waiting or retrying. The short circuit breaker also protects provider costs.
 - The four HTTP adapters use asynchronous JDK HTTP; provider SDKs are not
   loaded on Velocity. Source-language metadata is carried in LCN wire v9,
   including network private messages. Upgrade Paper and Velocity together.
@@ -99,9 +110,33 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   `messages().publishExternal(request, sourceLanguage)` with the mapping's
   configured BCP-47 language (for example `ja`). The existing one-argument API
   remains source- and binary-compatible; adapters can adopt the overload
-  independently.
+  independently. With the language overload, the source language is carried
+  through the authority/edge message path and each Paper translates for its own
+  local recipients. Cache and request limits are per Paper process, not global
+  across the network, so fan-out to multiple Paper servers can consume one
+  server-local quota on each backend. API acceptance does not wait for an
+  external provider translation to finish; rate-limited/provider-failed
+  recipients receive the original message, and LunaBridge should not retry an
+  accepted post to try to recover a translation.
+- The current LunaBridge publisher uses the one-argument API and does not send
+  a source language, so its Discord posts are not translated yet. To enable
+  them safely, the bridge needs an explicit source-language mapping per Discord
+  route and must call the overload on every attempt. That overload was added in
+  Integration API `1.1.0`: the bridge must compile against `1.1.0` and check the
+  runtime API version before calling it. With API `1.0.0`, it must keep using
+  the one-argument method (messages stay untranslated) or refuse that feature;
+  unconditionally calling the new method against `1.0.0` can cause
+  `NoSuchMethodError`. LunaChat's external idempotency receipts are in memory;
+  same-process retries with the same identity are deduplicated, but after an
+  authority restart a retried identity may be admitted again. Short exact-text
+  retries can still hit the persistent translation cache, while longer-than-
+  limit messages are deliberately translated again. The rate bucket is also
+  process-local and is replenished on restart; use the provider account's own
+  quota as a network-wide backstop.
 
 Provider prompts treat chat as untrusted data. URLs, slash commands, namespaced
 identifiers, and Minecraft legacy/hex color codes are temporarily protected and
 must be restored exactly; otherwise the translation is discarded and the
-original text is used.
+original text is used. Messages containing only protected literals (such as a
+URL, command, or namespaced identifier), punctuation, numbers, or symbols are
+skipped before any provider request, including for API-published messages.

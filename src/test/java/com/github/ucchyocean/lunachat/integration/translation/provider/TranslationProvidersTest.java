@@ -108,7 +108,7 @@ public class TranslationProvidersTest {
 
     @Test
     public void adapterPreservesUrlsAndLegacyAndHexColorCodesExactly() {
-        String original = "§aGreen https://example.test/a?b=1&c=2 §r &#12ABEFhex";
+        String original = "§aGreen https://example.test/a?b=1&c=2 and example.test/path. §r &#12ABEFhex";
         response.set(body -> {
             JsonParser parser = new JsonParser();
             JsonObject requestBody = parser.parse(body).getAsJsonObject();

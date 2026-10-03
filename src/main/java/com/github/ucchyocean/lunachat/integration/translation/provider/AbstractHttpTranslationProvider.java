@@ -3,6 +3,7 @@ package com.github.ucchyocean.lunachat.integration.translation.provider;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.TranslationProvider;
 import com.github.ucchyocean.lunachat.core.translation.TranslationRequest;
+import com.github.ucchyocean.lunachat.core.translation.TranslationText;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -20,7 +21,6 @@ import java.security.SecureRandom;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CompletionException;
 import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /** Common HTTP and protected-token handling for translation providers. */
 abstract class AbstractHttpTranslationProvider implements TranslationProvider {
@@ -86,11 +86,6 @@ abstract class AbstractHttpTranslationProvider implements TranslationProvider {
 
     protected static final class ProtectedText {
         private static final SecureRandom RANDOM = new SecureRandom();
-        private static final Pattern PROTECTED = Pattern.compile(
-                "(?i)(?:§x(?:§[0-9a-f]){6}|&x(?:&[0-9a-f]){6}|§[0-9a-fk-or]|&[0-9a-fk-or]"
-                        + "|&#[0-9a-f]{6}|#[0-9a-f]{3}(?:[0-9a-f]{3})?|(?:https?://|ftp://|www\\.)[^\\s<>]+)"
-                        + "|(?m)(?<!\\S)/[A-Za-z][A-Za-z0-9_-]*(?:[ \\t]+[A-Za-z0-9_.:-]+)*"
-                        + "|(?<![\\w])(?:[A-Za-z0-9_.-]+:)+[A-Za-z0-9_./-]+(?![\\w])");
         private final String value;
         private final java.util.List<String> tokens;
         private final String nonce;
@@ -107,7 +102,7 @@ abstract class AbstractHttpTranslationProvider implements TranslationProvider {
             RANDOM.nextBytes(nonceBytes);
             String nonce = HexFormat.of().withUpperCase().formatHex(nonceBytes);
             ArrayList<String> tokens = new ArrayList<>();
-            Matcher matcher = PROTECTED.matcher(original);
+            Matcher matcher = TranslationText.protectedPattern().matcher(original);
             StringBuffer protectedValue = new StringBuffer();
             while (matcher.find()) {
                 int index = tokens.size();

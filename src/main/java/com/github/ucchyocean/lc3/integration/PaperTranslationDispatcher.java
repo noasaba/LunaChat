@@ -155,9 +155,11 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             }
             int cacheSize = config.isTranslationCacheEnabled() ? config.getTranslationCacheMaximumSize() : 0;
             TranslationService.Config serviceConfig = new TranslationService.Config(cacheSize,
+                    config.getTranslationCacheMaximumTextLength(),
                     Duration.ofMillis(config.getTranslationCacheExpireMillis()), timeout,
                     config.getTranslationThreads(), config.getTranslationQueueCapacity(),
-                    config.getTranslationMaximumConcurrentRequests(), 120, 5, Duration.ofSeconds(30));
+                    config.getTranslationMaximumConcurrentRequests(), config.getTranslationRequestsPerMinute(),
+                    5, Duration.ofSeconds(30));
             TranslationService service;
             LunaChatBukkit plugin = LunaChatBukkit.getInstance();
             if (config.isTranslationCacheEnabled() && plugin != null) {

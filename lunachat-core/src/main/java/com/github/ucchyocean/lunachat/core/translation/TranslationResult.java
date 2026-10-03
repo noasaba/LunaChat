@@ -6,6 +6,7 @@ public record TranslationResult(String text, Status status) {
     public enum Status {
         TRANSLATED,
         SAME_LANGUAGE,
+        SKIPPED_NO_TRANSLATABLE_TEXT,
         FALLBACK_TIMEOUT,
         FALLBACK_PROVIDER_ERROR,
         FALLBACK_RATE_LIMITED,

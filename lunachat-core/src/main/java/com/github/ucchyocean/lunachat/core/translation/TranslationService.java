@@ -17,11 +17,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Bounded, provider-neutral asynchronous translation with fail-open results. */
 public final class TranslationService implements AutoCloseable {
-    public record Config(int cacheMaximumSize, Duration cacheTtl, Duration timeout,
+    public record Config(int cacheMaximumSize, int cacheMaximumTextLength, Duration cacheTtl, Duration timeout,
             int executorThreads, int queueCapacity, int maximumConcurrentRequests,
             int requestsPerMinute, int circuitFailureThreshold, Duration circuitOpenDuration) {
         public Config {
             if (cacheMaximumSize < 0) throw new IllegalArgumentException("cacheMaximumSize must be >= 0");
+            if (cacheMaximumTextLength < 1) {
+                throw new IllegalArgumentException("cacheMaximumTextLength must be positive");
+            }
             Objects.requireNonNull(cacheTtl, "cacheTtl");
             if (cacheTtl.isNegative()) throw new IllegalArgumentException("cacheTtl must be >= 0");
             requirePositive(timeout, "timeout");
@@ -33,9 +36,17 @@ public final class TranslationService implements AutoCloseable {
             requirePositive(circuitOpenDuration, "circuitOpenDuration");
         }
 
+        /** Source-compatible constructor for callers predating the cache text limit. */
+        public Config(int cacheMaximumSize, Duration cacheTtl, Duration timeout,
+                int executorThreads, int queueCapacity, int maximumConcurrentRequests,
+                int requestsPerMinute, int circuitFailureThreshold, Duration circuitOpenDuration) {
+            this(cacheMaximumSize, 128, cacheTtl, timeout, executorThreads, queueCapacity,
+                    maximumConcurrentRequests, requestsPerMinute, circuitFailureThreshold, circuitOpenDuration);
+        }
+
         public static Config defaults() {
-            return new Config(10_000, Duration.ofHours(24), Duration.ofSeconds(2),
-                    4, 128, 4, 120, 5, Duration.ofSeconds(30));
+            return new Config(10_000, 128, Duration.ofHours(24), Duration.ofSeconds(2),
+                    4, 128, 4, 30, 5, Duration.ofSeconds(30));
         }
 
         private static void requirePositive(Duration value, String name) {
@@ -94,6 +105,10 @@ public final class TranslationService implements AutoCloseable {
             return CompletableFuture.completedFuture(new TranslationResult(request.text(),
                     TranslationResult.Status.SAME_LANGUAGE));
         }
+        if (!TranslationText.hasTranslatableText(request.text())) {
+            return CompletableFuture.completedFuture(new TranslationResult(request.text(),
+                    TranslationResult.Status.SKIPPED_NO_TRANSLATABLE_TEXT));
+        }
         if (closed.get()) return fallback(request.text(), TranslationResult.Status.FALLBACK_CLOSED);
 
         String normalized = normalize(request.text());
@@ -120,10 +135,14 @@ public final class TranslationService implements AutoCloseable {
         }
         TranslationCache.Key cacheKey = cacheKey(key);
         TranslationCache.Entry cached = null;
-        try {
-            cached = cache.get(cacheKey);
-        } catch (RuntimeException ignored) {
-            // A cache outage must not prevent a provider translation.
+        boolean cacheable = request.text().codePointCount(0, request.text().length())
+                <= config.cacheMaximumTextLength();
+        if (cacheable) {
+            try {
+                cached = cache.get(cacheKey);
+            } catch (RuntimeException ignored) {
+                // A cache outage must not prevent a provider translation.
+            }
         }
         if (cached != null) {
             long ttlMillis = config.cacheTtl().toMillis();
@@ -133,16 +152,16 @@ public final class TranslationService implements AutoCloseable {
             }
             try { cache.remove(cacheKey); } catch (RuntimeException ignored) {}
         }
-        TranslationResult.Status rejection = admissionRejection();
-        if (rejection != null) {
-            finish(key, flight, new Outcome(null, rejection));
-            return;
-        }
         if (!concurrency.tryAcquire()) {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_OVERLOADED));
             return;
         }
         try {
+            TranslationResult.Status rejection = admissionRejection();
+            if (rejection != null) {
+                finish(key, flight, new Outcome(null, rejection));
+                return;
+            }
             CompletionStage<String> stage = provider.translate(request);
             if (stage == null) throw new IllegalStateException("provider returned null stage");
             String translated;
@@ -159,9 +178,11 @@ public final class TranslationService implements AutoCloseable {
             }
             translated = normalize(translated);
             recordSuccess();
-            try { cache.put(cacheKey, translated, System.currentTimeMillis()); }
-            catch (RuntimeException ignored) {
-                // A cache write failure must not discard a successful translation.
+            if (cacheable) {
+                try { cache.put(cacheKey, translated, System.currentTimeMillis()); }
+                catch (RuntimeException ignored) {
+                    // A cache write failure must not discard a successful translation.
+                }
             }
             finish(key, flight, new Outcome(translated, TranslationResult.Status.TRANSLATED));
         } catch (InterruptedException interrupted) {

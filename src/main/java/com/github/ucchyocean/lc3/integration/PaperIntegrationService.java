@@ -7,6 +7,7 @@ import com.github.ucchyocean.lc3.channel.ChannelManager;
 import com.github.ucchyocean.lc3.member.ChannelMember;
 import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lunachat.api.*;
+import com.github.ucchyocean.lunachat.core.ExternalDeliverySink;
 import com.github.ucchyocean.lunachat.core.InMemoryChannelDirectory;
 import com.github.ucchyocean.lunachat.core.IntegrationRuntime;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
@@ -23,6 +24,7 @@ import java.util.Set;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /** Paper discovery/lifecycle adapter around the platform-independent runtime. */
 public final class PaperIntegrationService {
@@ -81,7 +83,15 @@ public final class PaperIntegrationService {
         this.translation = null;
         refresh();
         runtime = IntegrationRuntime.authority(RuntimeRole.STANDALONE_AUTHORITY, directory,
-                this::deliverExternal, Clock.systemUTC(), "delivery-test", 32, 128);
+                new ExternalDeliverySink() {
+                    @Override public CompletionStage<AcceptedMessage> commit(AcceptedMessage message) {
+                        return deliverExternal(message);
+                    }
+
+                    @Override public CompletionStage<AcceptedMessage> commit(AcceptedMessage message, String locale) {
+                        return deliverExternal(message, locale);
+                    }
+                }, Clock.systemUTC(), "delivery-test", 32, 128);
     }
 
     public static PaperIntegrationService start(LunaChatBukkit plugin, ChannelManager manager) {
@@ -142,6 +152,9 @@ public final class PaperIntegrationService {
                         : channel.chatFromOtherSourceAndReturn(displayName, displaySource, proposed.content());
                 if (!completion.isDone()) completion.complete(withContent(proposed, rendered));
             } catch (RuntimeException error) {
+                logger.warning("LunaChat external rendering failed: messageId=" + proposed.messageId()
+                        + ", error=" + error.getClass().getSimpleName()
+                        + (error.getStackTrace().length == 0 ? "" : ", at=" + error.getStackTrace()[0]));
                 completion.completeExceptionally(error);
             } finally {
                 externalCall.remove();

@@ -91,7 +91,9 @@ public class LunaChatConfig {
     private int translationMaximumConcurrentRequests;
     private boolean translationCacheEnabled;
     private int translationCacheMaximumSize;
+    private int translationCacheMaximumTextLength;
     private long translationCacheExpireMillis;
+    private int translationRequestsPerMinute;
     private String translationDeepLKeyEnv;
     private String translationGoogleKeyEnv;
     private String translationOpenAiKeyEnv;
@@ -281,6 +283,10 @@ public class LunaChatConfig {
                 config.getInt("translation.executor.maximum-concurrent-requests", 4), 1, 64);
         translationCacheEnabled = config.getBoolean("translation.cache.enabled", true);
         translationCacheMaximumSize = bounded(config.getInt("translation.cache.maximum-size", 10000), 1, 1000000);
+        translationCacheMaximumTextLength = bounded(
+                config.getInt("translation.cache.maximum-text-length", 128), 1, 4096);
+        translationRequestsPerMinute = bounded(
+                config.getInt("translation.rate-limit.requests-per-minute", 30), 0, 100000);
         if (config.contains("translation.cache.expire-after-days")) {
             long days = config.getInt("translation.cache.expire-after-days", 1);
             translationCacheExpireMillis = days == -1 ? 0L
@@ -563,7 +569,9 @@ public class LunaChatConfig {
     public int getTranslationMaximumConcurrentRequests() { return translationMaximumConcurrentRequests; }
     public boolean isTranslationCacheEnabled() { return translationCacheEnabled; }
     public int getTranslationCacheMaximumSize() { return translationCacheMaximumSize; }
+    public int getTranslationCacheMaximumTextLength() { return translationCacheMaximumTextLength; }
     public long getTranslationCacheExpireMillis() { return translationCacheExpireMillis; }
+    public int getTranslationRequestsPerMinute() { return translationRequestsPerMinute; }
     public String getTranslationDeepLKeyEnv() { return translationDeepLKeyEnv; }
     public String getTranslationGoogleKeyEnv() { return translationGoogleKeyEnv; }
     public String getTranslationOpenAiKeyEnv() { return translationOpenAiKeyEnv; }

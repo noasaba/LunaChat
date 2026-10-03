@@ -49,6 +49,54 @@ class TranslationServiceTest {
     }
 
     @Test
+    void skipsMessagesMadeOnlyOfUrlsAndOtherProtectedLiterals() {
+        AtomicInteger calls = new AtomicInteger();
+        try (TranslationService service = new TranslationService(request -> {
+            calls.incrementAndGet();
+            return CompletableFuture.completedFuture("should not be called");
+        }, config())) {
+            String original = "https://example.test/path?id=123! /home spawn minecraft:stone";
+            TranslationResult result = service.translate(request(original, EN, JA)).join();
+            assertEquals(original, result.text());
+            assertEquals(TranslationResult.Status.SKIPPED_NO_TRANSLATABLE_TEXT, result.status());
+            assertEquals(0, calls.get());
+        }
+    }
+
+    @Test
+    void rateLimitAppliesAfterCacheAndInFlightCoalescingAndFallsBackOpen() {
+        AtomicInteger calls = new AtomicInteger();
+        TranslationService.Config limited = new TranslationService.Config(32, 128, Duration.ofMinutes(5),
+                Duration.ofSeconds(1), 1, 8, 1, 1, 5, Duration.ofSeconds(1));
+        try (TranslationService service = new TranslationService(request -> {
+            calls.incrementAndGet();
+            return CompletableFuture.completedFuture("訳文");
+        }, limited)) {
+            assertEquals(TranslationResult.Status.TRANSLATED,
+                    service.translate(request("first", EN, JA)).join().status());
+            TranslationResult blocked = service.translate(request("second", EN, JA)).join();
+            assertEquals("second", blocked.text());
+            assertEquals(TranslationResult.Status.FALLBACK_RATE_LIMITED, blocked.status());
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test
+    void skipsCacheForBodiesLongerThanConfiguredCodePointLimit() {
+        AtomicInteger calls = new AtomicInteger();
+        TranslationService.Config shortCache = new TranslationService.Config(32, 3, Duration.ofMinutes(5),
+                Duration.ofSeconds(1), 1, 8, 1, 0, 5, Duration.ofSeconds(1));
+        try (TranslationService service = new TranslationService(request -> {
+            calls.incrementAndGet();
+            return CompletableFuture.completedFuture("訳文");
+        }, shortCache)) {
+            service.translate(request("four", EN, JA)).join();
+            service.translate(request("four", EN, JA)).join();
+            assertEquals(2, calls.get(), "long messages are translated but are not retained in the cache");
+        }
+    }
+
+    @Test
     void cacheTtlExpiresAfterConfiguredAgeRatherThanAfterAccess() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         TranslationService.Config ttlConfig = new TranslationService.Config(8, Duration.ofMillis(500),
