@@ -22,6 +22,12 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function ping() {
+  return new Promise((resolve, reject) => {
+    mc.ping({ host, port }, (error, response) => error ? reject(error) : resolve(response));
+  });
+}
+
 function connect(username) {
   return new Promise((resolve, reject) => {
     const client = mc.createClient({ host, port, username, auth: 'offline', version });
@@ -96,17 +102,26 @@ async function assertCount(username, fromIndex, needle, expected, label, settleM
 
 async function main() {
   assert(channelId, 'MC_E2E_CHANNEL_ID must be a canonical external-enabled LunaChat channel UUID');
-  assert(testStatePath, 'MC_TEST_STATE must point to an isolated mctest state.json');
-  const testState = JSON.parse(fs.readFileSync(testStatePath, 'utf8'));
-  assert(testState.bind === '127.0.0.1', 'refusing to run unless the mctest stack binds only to loopback');
-  assert(Number(testState.velocity_port) === port, 'MC_PORT must match the mctest Velocity port');
-  assert(String(testState.minecraft) === version, 'MC_VERSION must match the mctest Minecraft version');
-  assert(Array.isArray(testState.servers)
-    && ['paper-1', 'paper-2'].every((name) => testState.servers.some((server) => server.name === name)),
-  'mctest state must contain both paper-1 and paper-2');
-  assert(path.basename(testStatePath) === 'state.json'
-    && path.basename(path.dirname(testStatePath)) === '.mctest',
-  'MC_TEST_STATE must be the state file from an isolated mctest stack');
+  assert(host === '127.0.0.1' || host === 'localhost', 'refusing to connect anywhere except loopback');
+  assert(port > 0 && port < 65536, 'MC_PORT must be a valid localhost port');
+  if (testStatePath) {
+    const testState = JSON.parse(fs.readFileSync(testStatePath, 'utf8'));
+    assert(testState.bind === '127.0.0.1', 'refusing to run unless the mctest stack binds only to loopback');
+    assert(Number(testState.velocity_port) === port, 'MC_PORT must match the mctest Velocity port');
+    assert(String(testState.minecraft) === version, 'MC_VERSION must match the mctest Minecraft version');
+    assert(Array.isArray(testState.servers)
+      && ['paper-1', 'paper-2'].every((name) => testState.servers.some((server) => server.name === name)),
+    'mctest state must contain both paper-1 and paper-2');
+    assert(path.basename(testStatePath) === 'state.json'
+      && path.basename(path.dirname(testStatePath)) === '.mctest',
+    'MC_TEST_STATE must be the state file from an isolated mctest stack');
+  } else {
+    assert(process.env.MC_E2E_ALLOW_EMPTY_LOOPBACK === '1',
+      'set MC_E2E_ALLOW_EMPTY_LOOPBACK=1 only for a disposable localhost test stack');
+  }
+  const status = await ping();
+  assert(status.players.online === 0,
+    `refusing to run with existing players online (${status.players.online}); this test logs in two offline clients`);
 
   const publisher = await connect(names.publisher);
   await sleep(5200);

@@ -127,6 +127,12 @@ MC_E2E_CHANNEL_ID=00000000-0000-0000-0000-000000000000 \
 node integration-tests/network-bridge-api-e2e.js
 ```
 
+For a manually managed disposable loopback stack (without an mctest `state.json`), set
+`MC_E2E_ALLOW_EMPTY_LOOPBACK=1` and use that stack's external-enabled channel UUID and port. The
+script refuses non-loopback hosts and any server that already has online players; it only logs in
+two synthetic clients. For example, the isolated `mc_server_test` run may use its `global` channel
+UUID and Velocity port `28577`.
+
 The driver is intentionally unrestricted and must never be installed on a
 production proxy. This verifies LunaBridge's API contract and network delivery,
 but not Discord gateway connectivity or LunaBridge's retry scheduler; those
