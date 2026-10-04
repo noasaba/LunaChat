@@ -68,4 +68,22 @@ public class PlayerTranslationPreferencesTest {
         assertFalse(preferences.isLoaded(player));
         assertFalse(preferences.isTranslationEnabled(UUID.randomUUID()));
     }
+
+    @Test
+    public void networkCacheDiscardsStaleTranslationPermissionAndLocaleUntilReloaded() {
+        UUID player = UUID.randomUUID();
+        PlayerTranslationPreferences preferences = PlayerTranslationPreferences.networkCache();
+        preferences.replaceNetwork(player, LanguageTag.of("en"), true);
+        assertTrue(preferences.isTranslationEnabled(player));
+        assertEquals(Optional.of(LanguageTag.of("en")), preferences.get(player));
+
+        preferences.markUnloaded(player);
+
+        assertFalse("stale ON must not trigger paid translations during re-sync", preferences.isTranslationEnabled(player));
+        assertTrue("stale locale must not override the current client locale", preferences.get(player).isEmpty());
+
+        preferences.replaceNetwork(player, LanguageTag.of("ja"), false);
+        assertFalse(preferences.isTranslationEnabled(player));
+        assertEquals(Optional.of(LanguageTag.of("ja")), preferences.get(player));
+    }
 }

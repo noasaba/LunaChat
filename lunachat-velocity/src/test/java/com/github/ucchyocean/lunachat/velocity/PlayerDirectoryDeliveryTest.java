@@ -77,6 +77,37 @@ class PlayerDirectoryDeliveryTest {
         }
     }
 
+    @Test void droppedQuitForcesFullDirectoryResynchronization() throws Exception {
+        try (Harness h = new Harness(NetworkProtocol.VERSION, 1)) {
+            h.synchronize("a");
+            h.sent.clear();
+            UUID bobId = UUID.randomUUID();
+            UUID aliceId = UUID.randomUUID();
+            Player bob = player(bobId, "Bob", "b");
+            h.proxyPlayers.add(bob);
+
+            h.authority.refreshPlayerDirectory(bob, "b"); // fills the bounded outbox
+            h.authority.removePlayerFromDirectory(aliceId, "Alice"); // the QUIT cannot be queued
+
+            SecureFrame resync = h.sent.stream().filter(frame -> frame.type() == FrameType.STATE)
+                    .findFirst().orElseThrow();
+            assertEquals(1, h.sent.stream().filter(frame -> frame.type() == FrameType.STATE).count(),
+                    "overflow should request one full directory resync per backend");
+
+            int beforeResyncAck = h.sent.size();
+            h.send("a", FrameType.STATE, 3, resync.payload());
+            List<PresenceCodec.Event> snapshots = new ArrayList<>();
+            for (SecureFrame frame : h.sent.subList(beforeResyncAck, h.sent.size())) {
+                if (frame.type() != FrameType.PRESENCE) continue;
+                PresenceCodec.Event event = new PresenceCodec().decode(frame.payload());
+                if (event.kind() == PresenceCodec.Kind.SNAPSHOT) snapshots.add(event);
+            }
+            assertEquals(1, snapshots.size());
+            assertEquals(bobId, snapshots.getFirst().player());
+            assertTrue(snapshots.stream().noneMatch(event -> event.player().equals(aliceId)));
+        }
+    }
+
     @Test void connectionAndVisibilityChangeRefreshDirectoryWithoutJoinChat() throws Exception {
         try (Harness h = new Harness(NetworkProtocol.VERSION)) {
             h.synchronize("a");
@@ -115,10 +146,15 @@ class PlayerDirectoryDeliveryTest {
         private final Map<String, UUID> sessions = new HashMap<>();
         private final Map<String, byte[]> statePayloads = new HashMap<>();
         private final List<SecureFrame> sent = new ArrayList<>();
+        private final List<Player> proxyPlayers = new ArrayList<>();
         private final java.nio.file.Path directory;
         private final VelocityNetworkAuthority authority;
 
         Harness(int wire) throws Exception {
+            this(wire, 32);
+        }
+
+        Harness(int wire, int pendingCapacity) throws Exception {
             this.wire = wire;
             channel = MinecraftChannelIdentifier.create("lunachat", "network_v" + wire);
             codec = new SecureFrameCodec(wire, new byte[32], new ReplayWindow(128), Clock.systemUTC());
@@ -132,13 +168,13 @@ class PlayerDirectoryDeliveryTest {
             }
             ProxyServer proxy = stub(ProxyServer.class, (method, args) -> switch (method) {
                 case "getAllServers" -> servers;
-                case "getAllPlayers" -> List.of();
+                case "getAllPlayers" -> List.copyOf(proxyPlayers);
                 case "getServer" -> servers.stream().filter(s -> s.getServerInfo().getName().equals(args[0])).findFirst();
                 default -> null;
             });
             directory = Files.createTempDirectory("lunachat-directory-test");
             authority = new VelocityNetworkAuthority(proxy, LoggerFactory.getLogger(getClass()),
-                    channel, new AuthorityChannelStore(directory), new byte[32], 32, 128);
+                    channel, new AuthorityChannelStore(directory), new byte[32], pendingCapacity, 128);
         }
 
         void synchronize(String node) {
@@ -173,6 +209,17 @@ class PlayerDirectoryDeliveryTest {
 
     private static ServerInfo info(String name) {
         return new ServerInfo(name, new InetSocketAddress("127.0.0.1", 25565));
+    }
+
+    private static Player player(UUID id, String name, String node) {
+        ServerConnection current = stub(ServerConnection.class,
+                (method, args) -> method.equals("getServerInfo") ? info(node) : null);
+        return stub(Player.class, (method, args) -> switch (method) {
+            case "getUniqueId" -> id;
+            case "getUsername" -> name;
+            case "getCurrentServer" -> Optional.of(current);
+            default -> null;
+        });
     }
     private interface Handler { Object call(String method, Object[] args) throws Exception; }
     @SuppressWarnings("unchecked")

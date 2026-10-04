@@ -51,6 +51,7 @@ final class PlayerTranslationPreferences {
     }
 
     Optional<LanguageTag> get(UUID playerId) {
+        if (!defaultEnabled && !isLoaded(playerId)) return Optional.empty();
         Preference preference = preferences.get(playerId);
         return Optional.ofNullable(preference == null ? null : preference.language());
     }
@@ -84,6 +85,9 @@ final class PlayerTranslationPreferences {
     }
 
     boolean isTranslationEnabled(UUID playerId) {
+        // A network cache may still contain a previous backend session's value.
+        // Do not spend provider calls until Velocity has revalidated it.
+        if (!defaultEnabled && !isLoaded(playerId)) return false;
         Preference preference = preferences.get(playerId);
         return preference == null ? defaultEnabled : preference.translationEnabled();
     }

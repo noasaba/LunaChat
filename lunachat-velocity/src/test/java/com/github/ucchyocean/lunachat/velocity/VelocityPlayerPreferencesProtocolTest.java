@@ -44,15 +44,14 @@ class VelocityPlayerPreferencesProtocolTest {
                 new ReplayWindow(128), Clock.systemUTC());
         List<SecureFrame> sent = new ArrayList<>();
         ServerInfo backendInfo = new ServerInfo("backend-a", new InetSocketAddress("127.0.0.1", 25565));
-        RegisteredServer backend = stub(RegisteredServer.class, (method, args) -> switch (method.getName()) {
-            case "getServerInfo" -> backendInfo;
-            case "sendPluginMessage" -> { sent.add(secure.decode((byte[]) args[1])); yield true; }
-            default -> defaultValue(method.getReturnType());
-        });
+        ServerInfo remoteBackendInfo = new ServerInfo("backend-b", new InetSocketAddress("127.0.0.1", 25566));
+        List<RegisteredServer> backends = List.of(registered(backendInfo, sent, secure),
+                registered(remoteBackendInfo, sent, secure));
         ProxyServer proxy = stub(ProxyServer.class, (method, args) -> switch (method.getName()) {
-            case "getAllServers" -> List.of(backend);
+            case "getAllServers" -> backends;
             case "getAllPlayers" -> List.of(player);
-            case "getServer" -> Optional.of(backend);
+            case "getServer" -> backends.stream()
+                    .filter(server -> server.getServerInfo().getName().equals(args[0])).findFirst();
             case "getPlayer" -> Optional.of(player);
             default -> defaultValue(method.getReturnType());
         });
@@ -64,6 +63,14 @@ class VelocityPlayerPreferencesProtocolTest {
             send(authority, secure, channel, info, session, 1, FrameType.HELLO, null, new byte[0]);
             SecureFrame catalog = sent.stream().filter(frame -> frame.type() == FrameType.STATE).findFirst().orElseThrow();
             send(authority, secure, channel, info, session, 2, FrameType.STATE, null, catalog.payload());
+
+            UUID remoteSession = UUID.randomUUID();
+            send(authority, secure, channel, remoteBackendInfo, remoteSession, 1,
+                    FrameType.HELLO, null, new byte[0]);
+            SecureFrame remoteCatalog = sent.stream().filter(frame -> frame.type() == FrameType.STATE)
+                    .reduce((first, last) -> last).orElseThrow();
+            send(authority, secure, channel, remoteBackendInfo, remoteSession, 2,
+                    FrameType.STATE, null, remoteCatalog.payload());
 
             PlayerPreferencesCodec codec = new PlayerPreferencesCodec();
             UUID getId = UUID.randomUUID();
@@ -86,11 +93,17 @@ class VelocityPlayerPreferencesProtocolTest {
                     rejectedId, codec.encodeMutation(new PlayerPreferencesCodec.Mutation(owner, target, false)));
             assertEquals("REJECTED", response(sent, codec, rejectedId).status());
             UUID adminId = UUID.randomUUID();
+            int beforeAdminUpdate = sent.size();
             send(authority, secure, channel, info, session, 6, FrameType.PLAYER_PREFERENCES_SET,
                     adminId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminIgnore(owner, target, true)));
             var adminState = response(sent, codec, adminId);
             assertEquals("OK", adminState.status());
             assertEquals(Set.of(target), adminState.preferences().adminIgnoredPlayers());
+            SecureFrame push = sent.subList(beforeAdminUpdate, sent.size()).stream()
+                    .filter(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                            && frame.logicalMessageId() != null
+                            && !adminId.equals(frame.logicalMessageId())).findFirst().orElseThrow();
+            assertEquals(Set.of(target), codec.decodeState(push.payload()).preferences().adminIgnoredPlayers());
 
             currentServer.set("backend-a");
             UUID languageId = UUID.randomUUID();
@@ -131,6 +144,15 @@ class VelocityPlayerPreferencesProtocolTest {
         SecureFrame frame = new SecureFrame(NetworkProtocol.VERSION, session, 1, sequence, UUID.randomUUID(),
                 logicalId, type, now, now.plusSeconds(30), payload);
         authority.handle(new PluginMessageEvent(source, sink, channel, secure.encode(frame)));
+    }
+
+    private static RegisteredServer registered(ServerInfo info, List<SecureFrame> sent,
+            SecureFrameCodec secure) {
+        return stub(RegisteredServer.class, (method, args) -> switch (method.getName()) {
+            case "getServerInfo" -> info;
+            case "sendPluginMessage" -> { sent.add(secure.decode((byte[]) args[1])); yield true; }
+            default -> defaultValue(method.getReturnType());
+        });
     }
 
     private interface Handler { Object call(java.lang.reflect.Method method, Object[] args) throws Exception; }

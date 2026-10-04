@@ -68,6 +68,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, ReliableOutbox> outboxes = new ConcurrentHashMap<>();
     private final Map<String, ReliableOutbox> presenceOutboxes = new ConcurrentHashMap<>();
+    private final java.util.Set<String> presenceResyncPending = ConcurrentHashMap.newKeySet();
     /**
      * External publishes remain pending until a Paper edge acknowledges that
      * LunaChat accepted and rendered the canonical message.  Putting a frame
@@ -228,6 +229,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 sessions.put(sourceNode, new Session(session.id(), session.epoch(), acknowledged.revision()));
                 ReliableOutbox presenceOutbox = presenceOutboxes.get(sourceNode);
                 if (presenceOutbox != null) presenceOutbox.clear();
+                presenceResyncPending.remove(sourceNode);
                 if (protocolVersion >= 7) sendPresenceSnapshot(sourceNode);
             } else if (frame.type() == FrameType.MEMBER_CHANGE && frame.logicalMessageId() != null) {
                 // Only authenticated server connections reach this path. Paper
@@ -649,8 +651,12 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 ReliableOutbox outbox = presenceOutboxes.computeIfAbsent(node,
                         ignored -> new ReliableOutbox(pendingCapacity, 8, Duration.ofSeconds(1)));
                 if (!outbox.offer(update.eventId(), payload, now.plusSeconds(10), now)) {
-                    logger.warn("LunaChat presence outbox full; waiting for the next player snapshot: node={}, player={}, kind={}",
+                    logger.warn("LunaChat presence outbox full; requesting a full player snapshot: node={}, player={}, kind={}",
                             node, update.player(), update.kind());
+                    // A dropped QUIT could leave an offline name in Paper's
+                    // tell suggestions. Force the existing catalog-ACK/full-
+                    // snapshot flow to replace the directory from Velocity.
+                    if (presenceResyncPending.add(node)) sendState(node);
                     return;
                 }
                 // Send the first attempt immediately; tick() retries until ACK.
@@ -746,6 +752,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     @Override public void close() {
         sessions.clear();
         presenceOutboxes.clear();
+        presenceResyncPending.clear();
         pendingExternal.values().forEach(pending -> pending.completion().complete(null));
         pendingExternal.clear();
         runtime.close();

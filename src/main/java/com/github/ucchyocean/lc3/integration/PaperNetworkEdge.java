@@ -82,6 +82,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             CompletableFuture<PlayerPreferencesCodec.State> completion) {}
     private final Map<UUID, PendingPreference> preferenceRequests = new LinkedHashMap<>();
     private final Map<UUID, CompletableFuture<PlayerPreferencesCodec.State>> preferenceLoads = new LinkedHashMap<>();
+    private final Map<UUID, Instant> cancelledPreferenceResponses = new LinkedHashMap<>();
     private final java.util.Set<UUID> queuedPreferenceLoads = new java.util.LinkedHashSet<>();
     private final java.util.Set<UUID> authorityPreferencesLoaded = new java.util.HashSet<>();
     private final Map<UUID, Instant> privateReceipts = new LinkedHashMap<>();
@@ -90,6 +91,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     private final UUID sessionId = UUID.randomUUID();
     private final long epoch = System.currentTimeMillis();
     private final AtomicLong sequence = new AtomicLong();
+    private final AtomicLong playerPreferencesGeneration = new AtomicLong();
     private final AtomicBoolean ready = new AtomicBoolean();
     private final AtomicBoolean catalogSynchronized = new AtomicBoolean();
     private long lastHelloMillis;
@@ -262,11 +264,21 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             pending.completion().complete(new PlayerPreferencesCodec.State("TIMEOUT",
                     integration.cachedPlayerPreferences(pending.owner()).preferences()));
         });
+        cancelledPreferenceResponses.values().removeIf(expiry -> !expiry.isAfter(Instant.now()));
         creates.values().removeIf(pending -> {
             if (pending.expires.isAfter(Instant.now())) return false;
             pending.completion.complete(PaperIntegrationService.ChannelCreationResult.UNAVAILABLE);
             return true;
         });
+        long nowMillis = System.currentTimeMillis();
+        if (catalogSynchronized.get() && authorityLeaseExpired(lastAuthorityFrameMillis, nowMillis)) {
+            // Keep the authenticated session identity so a heartbeat can
+            // revalidate it with STATE, but fail closed while preferences and
+            // catalog freshness are unknown.
+            catalogSynchronized.set(false);
+            invalidatePlayerPreferences();
+            integration.networkUnavailable("AUTHORITY_LEASE_EXPIRED");
+        }
         Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
         if (carrier == null) {
             integration.networkAwaitingPlayerCarrier();
@@ -279,7 +291,6 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             }
         }
         pumpPreferenceLoads();
-        long nowMillis = System.currentTimeMillis();
         if (!isReady() || nowMillis - lastHelloMillis >= 10_000L) {
             send(carrier, FrameType.HELLO, null, new byte[0], Instant.now().plusSeconds(10));
             lastHelloMillis = nowMillis;
@@ -331,7 +342,10 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         try {
             SecureFrame frame = secure.decode(data);
             if (!sessionId.equals(frame.sessionId()) || frame.epoch() != epoch) {
-                throw new FrameAuthenticationException("session mismatch");
+                // A delayed frame from the previous authority session must not
+                // invalidate the currently authenticated session.
+                plugin.getLogger().fine("Discarded stale LunaChat authority frame from another session");
+                return;
             }
             lastAuthorityFrameMillis = System.currentTimeMillis();
             if (frame.type() == FrameType.READY) {
@@ -345,6 +359,9 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 protocolHintReported = false;
                 catalogSynchronized.set(false);
                 integration.networkConnected();
+                // A READY can follow an authority restart or session reset.
+                // Never trust per-player state cached by the old session.
+                invalidatePlayerPreferences();
             } else if (frame.type() == FrameType.STATE && ready.get()) {
                 var catalog = channelStates.decode(frame.payload());
                 catalogSynchronized.set(false);
@@ -364,7 +381,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                         Bukkit.getOnlinePlayers().forEach(online -> loadPlayerPreferences(online.getUniqueId()));
                     } catch (RuntimeException rejectedCatalog) {
                         catalogSynchronized.set(false);
-                        ready.set(false);
+                        invalidatePlayerPreferences();
                         integration.networkUnavailable("CHANNEL_CATALOG_REJECTED");
                         plugin.getLogger().warning("Rejected LunaChat authority catalog: " + rejectedCatalog.getMessage());
                     }
@@ -399,13 +416,30 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             } else if (frame.type() == FrameType.PRIVATE_RESULT && frame.logicalMessageId() != null) {
                 CompletableFuture<PrivateMessageCodec.Result> completion = privateRequests.remove(frame.logicalMessageId());
                 if (completion != null) completion.complete(privateMessages.decodeResult(frame.payload()));
-            } else if (frame.type() == FrameType.PLAYER_PREFERENCES_STATE && frame.logicalMessageId() != null) {
+            } else if (frame.type() == FrameType.PLAYER_PREFERENCES_STATE) {
                 PlayerPreferencesCodec.State state = playerPreferences.decodeState(frame.payload());
-                PendingPreference pending = preferenceRequests.remove(frame.logicalMessageId());
+                PendingPreference pending = frame.logicalMessageId() == null ? null
+                        : preferenceRequests.get(frame.logicalMessageId());
                 if (pending != null && !pending.owner().equals(state.preferences().owner())) {
                     throw new FrameAuthenticationException("player preference owner mismatch");
                 }
+                if (pending != null) preferenceRequests.remove(frame.logicalMessageId(), pending);
+                if (frame.logicalMessageId() != null && pending == null) {
+                    Instant cancelledUntil = cancelledPreferenceResponses.remove(frame.logicalMessageId());
+                    if (cancelledUntil != null) {
+                        plugin.getLogger().fine("Discarded stale LunaChat player-preference response");
+                        return;
+                    }
+                    // Velocity also pushes authenticated preference snapshots
+                    // with independent logical IDs; they have no local request.
+                }
+                long generation = playerPreferencesGeneration.get();
                 Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (generation != playerPreferencesGeneration.get()) {
+                        if (pending != null) pending.completion().complete(new PlayerPreferencesCodec.State(
+                                "UNAVAILABLE", integration.cachedPlayerPreferences(pending.owner()).preferences()));
+                        return;
+                    }
                     PlayerPreferencesCodec.State applied = state;
                     if ("OK".equals(state.status())) {
                         try {
@@ -449,8 +483,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         } catch (ReplayFrameException replay) {
             plugin.getLogger().fine("Discarded replayed LunaChat network frame");
         } catch (Exception rejected) {
-            ready.set(false);
             catalogSynchronized.set(false);
+            invalidatePlayerPreferences();
             integration.networkUnavailable("AUTHORITY_FRAME_REJECTED");
             plugin.getLogger().warning("Rejected LunaChat network frame: " + rejected.getMessage());
         }
@@ -571,14 +605,45 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     }
 
     synchronized void invalidatePlayerPreferences() {
+        playerPreferencesGeneration.incrementAndGet();
+        java.util.Set<UUID> owners = new java.util.HashSet<>(authorityPreferencesLoaded);
+        Bukkit.getOnlinePlayers().forEach(player -> owners.add(player.getUniqueId()));
         authorityPreferencesLoaded.clear();
-        Bukkit.getOnlinePlayers().forEach(player -> integration.markPlayerPreferencesUnloaded(player.getUniqueId()));
+
+        // Requests belong to the session that issued them. Close them before
+        // queueing fresh reads so late responses cannot restore stale cache
+        // entries or hold the new session behind an old in-flight future.
+        var staleRequests = new java.util.ArrayList<>(preferenceRequests.values());
+        Instant now = Instant.now();
+        cancelledPreferenceResponses.values().removeIf(expiry -> !expiry.isAfter(now));
+        preferenceRequests.forEach((requestId, pending) ->
+                cancelledPreferenceResponses.put(requestId, pending.expires()));
+        while (cancelledPreferenceResponses.size() > 1024) {
+            cancelledPreferenceResponses.remove(cancelledPreferenceResponses.keySet().iterator().next());
+        }
+        preferenceRequests.clear();
+        var staleLoads = new java.util.ArrayList<>(preferenceLoads.entrySet());
+        preferenceLoads.clear();
+        queuedPreferenceLoads.clear();
+        for (UUID owner : owners) integration.markPlayerPreferencesUnloaded(owner);
+        for (PendingPreference pending : staleRequests) {
+            pending.completion().complete(new PlayerPreferencesCodec.State("UNAVAILABLE",
+                    integration.cachedPlayerPreferences(pending.owner()).preferences()));
+        }
+        for (Map.Entry<UUID, CompletableFuture<PlayerPreferencesCodec.State>> load : staleLoads) {
+            load.getValue().complete(new PlayerPreferencesCodec.State("UNAVAILABLE",
+                    integration.cachedPlayerPreferences(load.getKey()).preferences()));
+        }
         Bukkit.getOnlinePlayers().forEach(player -> loadPlayerPreferences(player.getUniqueId()));
     }
 
     static boolean authorityLeaseValid(long lastFrameMillis, long nowMillis) {
         return lastFrameMillis > 0L && nowMillis >= lastFrameMillis
                 && nowMillis - lastFrameMillis <= AUTHORITY_LEASE_MILLIS;
+    }
+
+    static boolean authorityLeaseExpired(long lastFrameMillis, long nowMillis) {
+        return lastFrameMillis > 0L && !authorityLeaseValid(lastFrameMillis, nowMillis);
     }
 
     CompletableFuture<Boolean> requestMembership(ChannelId channel, UUID player, boolean joined) {
@@ -654,6 +719,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 new PlayerPreferencesCodec.State("UNAVAILABLE",
                         new PlayerPreferencesCodec.Preferences(pending.owner(), java.util.Set.of()))));
         preferenceRequests.clear();
+        cancelledPreferenceResponses.clear();
         preferenceLoads.forEach((owner, completion) -> completion.complete(
                 new PlayerPreferencesCodec.State("UNAVAILABLE",
                         new PlayerPreferencesCodec.Preferences(owner, java.util.Set.of()))));
