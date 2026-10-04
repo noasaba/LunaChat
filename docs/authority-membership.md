@@ -11,11 +11,11 @@ ready`, create the canonical channel and settings before bringing Paper edges
 online:
 
 ```text
-/lunachat create global true
-/lunachat global global
-/lunachat default global
-/lunachat force global
-/lunachat list
+/lcauthority create global true
+/lcauthority global global
+/lcauthority default global
+/lcauthority force global
+/lcauthority list
 ```
 
 `create <name> [acceptsExternalMessages]`, `list`, `status`, `delete <name>`,
@@ -37,11 +37,15 @@ invalid/duplicate request leaves every Paper unchanged. The optional Paper
 description argument is not authority state and is therefore not persisted in
 network mode.
 
-Every `/lunachat` subcommand, including `list`, requires Velocity permission
-`lunachat.admin`; the Velocity console is always allowed. Under systemd, grant
-that permission through LuckPerms (or another Velocity permission provider),
-for example `lp user <player> permission set lunachat.admin true`, then run
-the command in-game. Do not depend on systemd standard input for administration.
+Velocity administration uses `/lcauthority` (alias `/lca`), not `/lunachat`;
+this keeps the proxy command from shadowing Paper's player-facing `/lunachat`
+commands such as `ignore`, `locale`, and `create`. `/lcauthority` subcommands
+require Velocity permission `lunachat.admin`; the Velocity console is always
+allowed. Under systemd, grant that permission through LuckPerms (or another
+Velocity permission provider), for example
+`lp user <player> permission set lunachat.admin true`, then run
+`/lcauthority status` in-game. Do not depend on systemd standard input for
+administration.
 
 Paper network edges ignore their local `globalChannel` and `forceJoinChannels`.
 They wait for the authenticated catalog STATE, then apply Velocity defaults to

@@ -1,0 +1,12 @@
+name: LunaChatE2EDriver
+main: com.github.ucchyocean.lunachat.test.E2EDriver
+version: 1.0.0
+api-version: '26.2'
+description: Test-only LunaChat E2E driver; never install on production servers.
+commands:
+  lce2e:
+    description: Invoke a player command/chat action for isolated LunaChat E2E tests
+    permission: lunachat.e2e
+permissions:
+  lunachat.e2e:
+    default: op

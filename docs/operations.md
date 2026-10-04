@@ -23,12 +23,12 @@ Migration preserves comments and unknown keys, creates a versioned backup,
 validates the complete result, and replaces the file atomically. Future config
 versions fail closed.
 
-Define channels once with Velocity commands before starting Papers:
+Define channels once with the Velocity `/lcauthority` command before starting Papers:
 
 ```text
-/lunachat create global true
-/lunachat setup global
-/lunachat list
+/lcauthority create global true
+/lcauthority setup global
+/lcauthority list
 ```
 
 `channels.properties` is machine-managed state at data schema 2, not operator
@@ -46,6 +46,8 @@ capabilities and refuse to start on `NETWORK_EDGE`.
 
 Paper registers `/lunachat` (aliases `/ch`, `/lc`), `/tell` (aliases `/msg`,
 `/message`, `/m`, `/t`), `/reply` (alias `/r`), and `/japanize` (alias `/jp`).
+Velocity administration uses `/lcauthority` (alias `/lca`) so it does not
+shadow Paper's `/lunachat` player commands.
 `lunachat-admin` is the documented op-default bypass while channel chat is
 disabled; the granular `lunachat-admin.*` nodes remain unchanged.
 

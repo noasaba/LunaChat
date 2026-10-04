@@ -1,5 +1,6 @@
 package com.github.ucchyocean.lunachat.velocity;
 
+import com.velocitypowered.api.command.CommandManager;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.command.CommandSource;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
@@ -12,9 +13,21 @@ import java.util.Set;
 
 /** Console-safe Velocity authority administration; Paper never owns catalog state. */
 final class VelocityAuthorityCommand implements SimpleCommand {
+    static final String COMMAND_NAME = "lcauthority";
+    static final String[] COMMAND_ALIASES = {"lca"};
     static final String ADMIN_PERMISSION = "lunachat.admin";
     private final VelocityNetworkAuthority authority;
     VelocityAuthorityCommand(VelocityNetworkAuthority authority) { this.authority = authority; }
+
+    static void register(CommandManager manager, VelocityNetworkAuthority authority) {
+        manager.register(COMMAND_NAME, new VelocityAuthorityCommand(authority), COMMAND_ALIASES);
+    }
+
+    static void unregister(CommandManager manager) {
+        manager.unregister(COMMAND_NAME);
+        for (String alias : COMMAND_ALIASES) manager.unregister(alias);
+    }
+
     @Override public boolean hasPermission(Invocation invocation) { return allowed(invocation.source()); }
     @Override public void execute(Invocation invocation) {
         var source = invocation.source(); String[] args = invocation.arguments();

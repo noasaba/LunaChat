@@ -75,7 +75,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
             svsyncVisibility = SVSyncVisibilityIntegration.connect(proxy, logger, this::queueVisibilityChange).orElse(null);
             if (svsyncVisibility != null) presenceVisibilityProvider = player -> svsyncVisibility.visibility(player.getUniqueId());
             authority.setPresenceVisibilityProvider(presenceVisibilityProvider);
-            proxy.getCommandManager().register("lunachat", new VelocityAuthorityCommand(authority), "lcauthority");
+            VelocityAuthorityCommand.register(proxy.getCommandManager(), authority);
             networkTask = proxy.getScheduler().buildTask(this, this::tick).repeat(Duration.ofSeconds(1)).schedule();
             logger.info("LunaChat network authority ready (API {}, wire {}; older peers are rejected)",
                     authority.runtime().apiVersion(), NetworkProtocol.VERSION);
@@ -208,7 +208,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
             connectionGenerations.clear();
             visibilityDrainScheduled = false;
         }
-        proxy.getCommandManager().unregister("lunachat");
+        VelocityAuthorityCommand.unregister(proxy.getCommandManager());
         proxy.getChannelRegistrar().unregister(CHANNEL);
         proxy.getChannelRegistrar().unregister(PREVIOUS_CHANNEL);
     }

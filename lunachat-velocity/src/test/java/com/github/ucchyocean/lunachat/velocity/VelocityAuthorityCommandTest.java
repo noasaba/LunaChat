@@ -1,6 +1,7 @@
 package com.github.ucchyocean.lunachat.velocity;
 
 import com.velocitypowered.api.command.CommandSource;
+import com.velocitypowered.api.command.CommandManager;
 import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.proxy.ConsoleCommandSource;
 import com.velocitypowered.api.proxy.ProxyServer;
@@ -16,6 +17,36 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class VelocityAuthorityCommandTest {
     @TempDir Path directory;
+
+    @Test void proxyAdminCommandDoesNotShadowPaperPlayerCommand() throws Exception {
+        AuthorityChannelStore store = new AuthorityChannelStore(directory);
+        ProxyServer proxy = proxy(ProxyServer.class,
+                (method, args) -> method.getName().equals("getAllServers") ? List.of() : value(method.getReturnType()));
+        ChannelIdentifier channel = proxy(ChannelIdentifier.class,
+                (method, args) -> method.getName().equals("getId") ? "lunachat:test" : value(method.getReturnType()));
+        try (var authority = new VelocityNetworkAuthority(proxy, LoggerFactory.getLogger("command-name-test"), channel,
+                store, "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8), 8, 8)) {
+            List<String> registered = new ArrayList<>();
+            List<String> unregistered = new ArrayList<>();
+            CommandManager manager = proxy(CommandManager.class, (method, args) -> {
+                if (method.getName().equals("register")) {
+                    registered.add((String) args[0]);
+                    registered.addAll(Arrays.asList((String[]) args[2]));
+                } else if (method.getName().equals("unregister")) {
+                    unregistered.add((String) args[0]);
+                }
+                return value(method.getReturnType());
+            });
+
+            VelocityAuthorityCommand.register(manager, authority);
+            VelocityAuthorityCommand.unregister(manager);
+
+            assertEquals(List.of("lcauthority", "lca"), registered);
+            assertEquals(List.of("lcauthority", "lca"), unregistered);
+            assertFalse(registered.contains("lunachat"));
+        }
+    }
+
     @Test void mutationsRequireAdminPermissionButConsoleIsAllowed() throws Exception {
         AuthorityChannelStore store = new AuthorityChannelStore(directory);
         ProxyServer proxy = proxy(ProxyServer.class, (method, args) -> method.getName().equals("getAllServers") ? List.of() : value(method.getReturnType()));
