@@ -220,6 +220,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 }
                 Session session = sessions.get(sourceNode);
                 sessions.put(sourceNode, new Session(session.id(), session.epoch(), acknowledged.revision()));
+                ReliableOutbox presenceOutbox = presenceOutboxes.get(sourceNode);
+                if (presenceOutbox != null) presenceOutbox.clear();
                 if (protocolVersion >= 7) sendPresenceSnapshot(sourceNode);
             } else if (frame.type() == FrameType.MEMBER_CHANGE && frame.logicalMessageId() != null) {
                 // Only authenticated server connections reach this path. Paper
@@ -575,12 +577,20 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private void sendPlayerDirectoryUpdate(PresenceCodec.Event update) {
         if (protocolVersion < 8) return;
         byte[] payload = presences.encode(update);
-        // Do not replay stale deltas after reconnect. The periodic full snapshot
-        // repairs failed sends, and only synchronized Wire 8 edges ignore rendering.
+        Instant now = Instant.now();
         sessions.forEach((node, session) -> {
             if (isCatalogSynchronized(node)) {
-                sendNow(node, session.id(), session.epoch(), FrameType.PRESENCE, update.eventId(),
-                        payload, Instant.now().plusSeconds(10));
+                ReliableOutbox outbox = presenceOutboxes.computeIfAbsent(node,
+                        ignored -> new ReliableOutbox(pendingCapacity, 8, Duration.ofSeconds(1)));
+                if (!outbox.offer(update.eventId(), payload, now.plusSeconds(10), now)) {
+                    logger.warn("LunaChat presence outbox full; waiting for the next player snapshot: node={}, player={}, kind={}",
+                            node, update.player(), update.kind());
+                    return;
+                }
+                // Send the first attempt immediately; tick() retries until ACK.
+                for (ReliableOutbox.Attempt attempt : outbox.pollDue(now, 32)) {
+                    sendPresenceAttempt(node, session, attempt);
+                }
             }
         });
     }

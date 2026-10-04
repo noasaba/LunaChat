@@ -43,6 +43,7 @@ public final class ReliableOutbox {
         return List.copyOf(result);
     }
     public synchronized boolean acknowledge(UUID logicalId) { return entries.remove(logicalId) != null; }
+    public synchronized void clear() { entries.clear(); }
     public synchronized Optional<byte[]> payload(UUID logicalId, Instant now) {
         purge(now);
         Entry entry = entries.get(logicalId);

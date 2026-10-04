@@ -36,6 +36,47 @@ class PlayerDirectoryDeliveryTest {
         }
     }
 
+    @Test void unacknowledgedDirectoryDeltaRetriesUntilTheEdgeAcknowledgesIt() throws Exception {
+        try (Harness h = new Harness(NetworkProtocol.VERSION)) {
+            h.synchronize("a");
+            h.sent.clear();
+            UUID id = UUID.randomUUID();
+
+            h.authority.removePlayerFromDirectory(id, "Alice");
+            SecureFrame first = h.sent.getFirst();
+            assertEquals(FrameType.PRESENCE, first.type());
+
+            Thread.sleep(1_100L);
+            h.authority.tick();
+
+            assertEquals(2, h.sent.size(), "an unacknowledged directory update must be retried");
+            SecureFrame retry = h.sent.getLast();
+            assertEquals(FrameType.PRESENCE, retry.type());
+            assertEquals(first.logicalMessageId(), retry.logicalMessageId());
+            assertNotEquals(first.frameId(), retry.frameId());
+            assertArrayEquals(first.payload(), retry.payload());
+
+            h.send("a", FrameType.PRESENCE_ACK, 3, retry.logicalMessageId(), new byte[0]);
+            h.authority.tick();
+            assertEquals(2, h.sent.size(), "an acknowledged directory update must stop retrying");
+        }
+    }
+
+    @Test void fullPresenceSnapshotSupersedesPendingDirectoryDeltas() throws Exception {
+        try (Harness h = new Harness(NetworkProtocol.VERSION)) {
+            h.synchronize("a");
+            h.sent.clear();
+            h.authority.removePlayerFromDirectory(UUID.randomUUID(), "Alice");
+            assertEquals(1, h.sent.size());
+
+            h.send("a", FrameType.STATE, 3, h.statePayloads.get("a"));
+            Thread.sleep(1_100L);
+            h.authority.tick();
+
+            assertEquals(1, h.sent.size(), "a fresh catalog ACK triggers a snapshot and discards stale retries");
+        }
+    }
+
     @Test void connectionAndVisibilityChangeRefreshDirectoryWithoutJoinChat() throws Exception {
         try (Harness h = new Harness(NetworkProtocol.VERSION)) {
             h.synchronize("a");
@@ -72,6 +113,7 @@ class PlayerDirectoryDeliveryTest {
         private final MinecraftChannelIdentifier channel;
         private final SecureFrameCodec codec;
         private final Map<String, UUID> sessions = new HashMap<>();
+        private final Map<String, byte[]> statePayloads = new HashMap<>();
         private final List<SecureFrame> sent = new ArrayList<>();
         private final java.nio.file.Path directory;
         private final VelocityNetworkAuthority authority;
@@ -103,16 +145,21 @@ class PlayerDirectoryDeliveryTest {
             sessions.put(node, UUID.randomUUID());
             send(node, FrameType.HELLO, 1, new byte[0]);
             byte[] state = sent.stream().filter(f -> f.type() == FrameType.STATE).reduce((a, b) -> b).orElseThrow().payload();
+            statePayloads.put(node, state);
             send(node, FrameType.STATE, 2, state);
         }
 
         void send(String node, FrameType type, long sequence, byte[] payload) {
+            send(node, type, sequence, null, payload);
+        }
+
+        void send(String node, FrameType type, long sequence, UUID logicalId, byte[] payload) {
             ServerConnection source = stub(ServerConnection.class,
                     (method, args) -> method.equals("getServerInfo") ? info(node) : null);
             ChannelMessageSink target = stub(ChannelMessageSink.class, (method, args) -> true);
             Instant now = Instant.now();
             var frame = new SecureFrame(wire, sessions.get(node), 1, sequence, UUID.randomUUID(),
-                    null, type, now, now.plusSeconds(30), payload);
+                    logicalId, type, now, now.plusSeconds(30), payload);
             authority.handle(new PluginMessageEvent(source, target, channel, codec.encode(frame)));
         }
 
