@@ -15,7 +15,7 @@ import java.util.UUID;
 /** Bounded wire representation for network-wide per-player chat preferences. */
 public final class PlayerPreferencesCodec {
     public static final int MAX_IGNORED_PLAYERS = 1024;
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final int MAX_LANGUAGE_BYTES = 128;
 
     public record Preferences(UUID owner, Set<UUID> ignoredPlayers, Set<UUID> adminIgnoredPlayers,
@@ -49,7 +49,7 @@ public final class PlayerPreferencesCodec {
         }
     }
 
-    public enum MutationKind { IGNORE, ADMIN_IGNORE, TRANSLATION }
+    public enum MutationKind { IGNORE, ADMIN_IGNORE, TRANSLATION, ADMIN_TRANSLATION_ENABLE_ALL }
 
     /** One bounded SET operation. Exactly one preference family is changed at a time. */
     public record Mutation(UUID owner, MutationKind kind, UUID target, Boolean ignored,
@@ -69,6 +69,12 @@ public final class PlayerPreferencesCodec {
                     if (languageSpecified && language != null) {
                         language = LanguageTag.parse(language)
                                 .orElseThrow(() -> new IllegalArgumentException("invalid translation language")).value();
+                    }
+                }
+                case ADMIN_TRANSLATION_ENABLE_ALL -> {
+                    if (target != null || ignored != null || languageSpecified || language != null
+                            || translationEnabled != null) {
+                        throw new IllegalArgumentException("invalid bulk translation mutation");
                     }
                 }
             }
@@ -92,6 +98,10 @@ public final class PlayerPreferencesCodec {
 
         public static Mutation translationEnabled(UUID owner, boolean enabled) {
             return new Mutation(owner, MutationKind.TRANSLATION, null, null, false, null, enabled);
+        }
+
+        public static Mutation adminTranslationEnableAll(UUID actor) {
+            return new Mutation(actor, MutationKind.ADMIN_TRANSLATION_ENABLE_ALL, null, null, false, null, null);
         }
     }
 
@@ -155,6 +165,7 @@ public final class PlayerPreferencesCodec {
                     out.writeBoolean(mutation.translationEnabled() != null);
                     if (mutation.translationEnabled() != null) out.writeBoolean(mutation.translationEnabled());
                 }
+                case ADMIN_TRANSLATION_ENABLE_ALL -> { }
             }
         });
     }
@@ -171,11 +182,13 @@ public final class PlayerPreferencesCodec {
                 UUID target = uuid(in);
                 boolean ignored = in.readBoolean();
                 result = new Mutation(owner, kind, target, ignored, false, null, null);
-            } else {
+            } else if (kind == MutationKind.TRANSLATION) {
                 boolean languageSpecified = in.readBoolean();
                 String language = languageSpecified ? nullableString(in, MAX_LANGUAGE_BYTES) : null;
                 Boolean enabled = in.readBoolean() ? in.readBoolean() : null;
                 result = new Mutation(owner, kind, null, null, languageSpecified, language, enabled);
+            } else {
+                result = new Mutation(owner, kind, null, null, false, null, null);
             }
             end(in);
             return result;

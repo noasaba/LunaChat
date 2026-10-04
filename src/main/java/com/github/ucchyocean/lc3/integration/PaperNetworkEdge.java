@@ -46,6 +46,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     static final String CHANNEL = NetworkProtocol.CHANNEL;
     static final int PROTOCOL = NetworkProtocol.VERSION;
     private static final long AUTHORITY_LEASE_MILLIS = 25_000L;
+    private static final Duration PREFERENCE_RESPONSE_LIFETIME = Duration.ofSeconds(15);
+    private static final int CANCELLED_PREFERENCE_RESPONSE_CAPACITY = 1024;
     private final LunaChatBukkit plugin;
     private final PaperIntegrationService integration;
     private volatile String nodeId = "";
@@ -173,6 +175,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             synchronized (PaperNetworkEdge.this) {
                 if (preferenceLoads.remove(owner, completion)) {
                     queuedPreferenceLoads.remove(owner);
+                    cancelPreferenceRequests(owner, completion);
                     completion.complete(new PlayerPreferencesCodec.State("TIMEOUT",
                             integration.cachedPlayerPreferences(owner).preferences()));
                 }
@@ -194,9 +197,14 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         return updatePlayerPreference(owner, mutation);
     }
 
+    CompletableFuture<PlayerPreferencesCodec.State> enableAllPlayerTranslations(UUID actor) {
+        return sendPreferenceMutation(actor, PlayerPreferencesCodec.Mutation.adminTranslationEnableAll(actor));
+    }
+
     private CompletableFuture<PlayerPreferencesCodec.State> updatePlayerPreference(UUID owner,
             PlayerPreferencesCodec.Mutation mutation) {
-        if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE) {
+        if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE
+                || mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_TRANSLATION_ENABLE_ALL) {
             return sendPreferenceMutation(owner, mutation);
         }
         return requestPlayerPreferences(owner).thenCompose(current -> {
@@ -217,9 +225,10 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             return completion;
         }
         UUID requestId = UUID.randomUUID();
-        preferenceRequests.put(requestId, new PendingPreference(owner, Instant.now().plusSeconds(15), completion));
+        Instant expires = Instant.now().plusSeconds(15);
+        preferenceRequests.put(requestId, new PendingPreference(owner, expires, completion));
         send(carrier, FrameType.PLAYER_PREFERENCES_SET, requestId,
-                playerPreferences.encodeMutation(mutation), Instant.now().plusSeconds(15));
+                playerPreferences.encodeMutation(mutation), expires);
         return completion;
     }
 
@@ -238,9 +247,10 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             UUID requestId = UUID.randomUUID();
             CompletableFuture<PlayerPreferencesCodec.State> completion = preferenceLoads.get(owner);
             if (completion == null || completion.isDone()) continue;
-            preferenceRequests.put(requestId, new PendingPreference(owner, Instant.now().plusSeconds(15), completion));
+            Instant expires = Instant.now().plusSeconds(15);
+            preferenceRequests.put(requestId, new PendingPreference(owner, expires, completion));
             send(carrier, FrameType.PLAYER_PREFERENCES_GET, requestId, playerPreferences.encodeRequest(owner),
-                    Instant.now().plusSeconds(15));
+                    expires);
         }
     }
 
@@ -252,13 +262,17 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             expired.add(pending); return true;
         });
         expired.forEach(pending -> pending.completion().complete(false));
-        var expiredPreferences = new java.util.ArrayList<PendingPreference>();
-        preferenceRequests.values().removeIf(pending -> {
+        var expiredPreferences = new java.util.ArrayList<Map.Entry<UUID, PendingPreference>>();
+        preferenceRequests.entrySet().removeIf(entry -> {
+            PendingPreference pending = entry.getValue();
             if (pending.expires().isAfter(Instant.now())) return false;
-            expiredPreferences.add(pending);
+            expiredPreferences.add(Map.entry(entry.getKey(), pending));
             return true;
         });
-        expiredPreferences.forEach(pending -> {
+        expiredPreferences.forEach(expiredPreference -> {
+            rememberCancelledPreferenceResponse(expiredPreference.getKey(), expiredPreference.getValue().expires(),
+                    Instant.now());
+            PendingPreference pending = expiredPreference.getValue();
             preferenceLoads.remove(pending.owner(), pending.completion());
             queuedPreferenceLoads.remove(pending.owner());
             pending.completion().complete(new PlayerPreferencesCodec.State("TIMEOUT",
@@ -425,8 +439,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 }
                 if (pending != null) preferenceRequests.remove(frame.logicalMessageId(), pending);
                 if (frame.logicalMessageId() != null && pending == null) {
-                    Instant cancelledUntil = cancelledPreferenceResponses.remove(frame.logicalMessageId());
-                    if (cancelledUntil != null) {
+                    if (consumeCancelledPreferenceResponse(cancelledPreferenceResponses, frame.logicalMessageId(),
+                            Instant.now())) {
                         plugin.getLogger().fine("Discarded stale LunaChat player-preference response");
                         return;
                     }
@@ -613,20 +627,18 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         // Requests belong to the session that issued them. Close them before
         // queueing fresh reads so late responses cannot restore stale cache
         // entries or hold the new session behind an old in-flight future.
-        var staleRequests = new java.util.ArrayList<>(preferenceRequests.values());
-        Instant now = Instant.now();
-        cancelledPreferenceResponses.values().removeIf(expiry -> !expiry.isAfter(now));
-        preferenceRequests.forEach((requestId, pending) ->
-                cancelledPreferenceResponses.put(requestId, pending.expires()));
-        while (cancelledPreferenceResponses.size() > 1024) {
-            cancelledPreferenceResponses.remove(cancelledPreferenceResponses.keySet().iterator().next());
+        var staleRequests = new java.util.ArrayList<>(preferenceRequests.entrySet());
+        for (Map.Entry<UUID, PendingPreference> staleRequest : staleRequests) {
+            rememberCancelledPreferenceResponse(staleRequest.getKey(), staleRequest.getValue().expires(),
+                    Instant.now());
         }
         preferenceRequests.clear();
         var staleLoads = new java.util.ArrayList<>(preferenceLoads.entrySet());
         preferenceLoads.clear();
         queuedPreferenceLoads.clear();
         for (UUID owner : owners) integration.markPlayerPreferencesUnloaded(owner);
-        for (PendingPreference pending : staleRequests) {
+        for (Map.Entry<UUID, PendingPreference> staleRequest : staleRequests) {
+            PendingPreference pending = staleRequest.getValue();
             pending.completion().complete(new PlayerPreferencesCodec.State("UNAVAILABLE",
                     integration.cachedPlayerPreferences(pending.owner()).preferences()));
         }
@@ -635,6 +647,38 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                     integration.cachedPlayerPreferences(load.getKey()).preferences()));
         }
         Bukkit.getOnlinePlayers().forEach(player -> loadPlayerPreferences(player.getUniqueId()));
+    }
+
+    private void cancelPreferenceRequests(UUID owner, CompletableFuture<PlayerPreferencesCodec.State> completion) {
+        var cancelled = new java.util.ArrayList<Map.Entry<UUID, PendingPreference>>();
+        preferenceRequests.entrySet().removeIf(entry -> {
+            PendingPreference pending = entry.getValue();
+            if (!pending.owner().equals(owner) || pending.completion() != completion) return false;
+            cancelled.add(Map.entry(entry.getKey(), pending));
+            return true;
+        });
+        for (Map.Entry<UUID, PendingPreference> request : cancelled) {
+            rememberCancelledPreferenceResponse(request.getKey(), request.getValue().expires(), Instant.now());
+        }
+    }
+
+    private void rememberCancelledPreferenceResponse(UUID requestId, Instant requestExpires, Instant now) {
+        rememberCancelledPreferenceResponse(cancelledPreferenceResponses, requestId, requestExpires, now);
+    }
+
+    static void rememberCancelledPreferenceResponse(Map<UUID, Instant> cancelled, UUID requestId,
+            Instant requestExpires, Instant now) {
+        cancelled.values().removeIf(expiry -> !expiry.isAfter(now));
+        Instant possibleResponseExpiry = requestExpires.plus(PREFERENCE_RESPONSE_LIFETIME);
+        if (possibleResponseExpiry.isAfter(now)) cancelled.put(requestId, possibleResponseExpiry);
+        while (cancelled.size() > CANCELLED_PREFERENCE_RESPONSE_CAPACITY) {
+            cancelled.remove(cancelled.keySet().iterator().next());
+        }
+    }
+
+    static boolean consumeCancelledPreferenceResponse(Map<UUID, Instant> cancelled, UUID requestId, Instant now) {
+        Instant expiry = cancelled.remove(requestId);
+        return expiry != null && expiry.isAfter(now);
     }
 
     static boolean authorityLeaseValid(long lastFrameMillis, long nowMillis) {

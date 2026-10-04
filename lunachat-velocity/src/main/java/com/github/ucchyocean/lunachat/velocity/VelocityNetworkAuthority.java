@@ -363,7 +363,17 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 status = "REJECTED";
             } else {
                 try {
-                    value = playerPreferenceStore.update(mutation);
+                    if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_TRANSLATION_ENABLE_ALL) {
+                        Set<UUID> onlineOwners = proxy.getAllPlayers().stream()
+                                .map(com.velocitypowered.api.proxy.Player::getUniqueId)
+                                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                        Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates =
+                                playerPreferenceStore.enableTranslationForAll(onlineOwners);
+                        value = playerPreferenceStore.get(owner);
+                        pushPlayerPreferencesToOnlinePlayers(onlineStates);
+                    } else {
+                        value = playerPreferenceStore.update(mutation);
+                    }
                     status = "OK";
                     if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE) {
                         pushPlayerPreferencesToOwner(sourceNode, owner, value);
@@ -378,6 +388,22 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 value);
         sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
                 frame.logicalMessageId(), playerPreferences.encodeState(response), Instant.now().plusSeconds(15));
+    }
+
+    /** Sends committed snapshots to every online owner, including owners on the request backend. */
+    private void pushPlayerPreferencesToOnlinePlayers(
+            Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates) {
+        onlineStates.forEach((owner, value) -> {
+            var player = proxy.getPlayer(owner).orElse(null);
+            String node = player == null || !player.isActive() ? null : player.getCurrentServer()
+                    .map(server -> server.getServerInfo().getName()).orElse(null);
+            if (node == null || !isCatalogSynchronized(node)) return;
+            Session session = sessions.get(node);
+            if (session == null) return;
+            PlayerPreferencesCodec.State pushed = new PlayerPreferencesCodec.State("OK", value);
+            sendNow(node, session.id(), session.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                    UUID.randomUUID(), playerPreferences.encodeState(pushed), Instant.now().plusSeconds(15));
+        });
     }
 
     /** Admin-owned ignore updates may target an offline player or a player on another Paper backend. */

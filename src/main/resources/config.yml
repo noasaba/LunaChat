@@ -255,6 +255,8 @@ displayNormalChatOnConsole: true
 # none: No conversion.
 # kana: Kana conversion only.
 # GoogleIME: After converting kana, convert kanji using GoogleIME.
+# Japanize conversion is temporarily disabled by default. To re-enable it,
+# set this to kana or GoogleIME and set japanizePlayerDefault below to true.
 japanizeType: none
 
 # When converting kana or kanji,
@@ -282,7 +284,9 @@ japanizeIgnorePlayerName: true
 noneJapanizeMarker: '$'
 
 # Sets whether player's Japanize conversion on or off by default.
-japanizePlayerDefault: true
+# It is temporarily disabled by default; change this to true to re-enable it
+# after choosing kana or GoogleIME for japanizeType above.
+japanizePlayerDefault: false
 
 
 # -------------------- BungeeCord settings --------------------

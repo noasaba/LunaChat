@@ -257,7 +257,9 @@ displayNormalChatOnConsole: true
 # none      : 変換なし。
 # kana      : かな変換のみ。
 # GoogleIME : かな変換したのち、GoogleIMEを使って漢字変換する。
-japanizeType: GoogleIME
+# Japanize変換は一時的に既定で無効です。再有効化する場合は kana または
+# GoogleIME を設定し、下の japanizePlayerDefault を true にしてください。
+japanizeType: none
 
 # かな変換や漢字変換時に、
 # 変換結果を元の発言内容と合わせて1行で表示するか、
@@ -289,7 +291,8 @@ japanizeIgnorePlayerName: true
 noneJapanizeMarker: '$'
 
 # プレイヤーのJapanize変換を、デフォルトでオンにするかオフにするかを設定する。
-japanizePlayerDefault: true
+# 一時的に既定で無効にしています。上の japanizeType を設定した上で true にすると再有効化できます。
+japanizePlayerDefault: false
 
 
 # -------------------- BungeeCord設定 --------------------

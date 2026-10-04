@@ -45,6 +45,8 @@ public class PluginMetadataTest {
             String metadata = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(metadata.contains("lunachat-admin.ignore:"));
             assertTrue(metadata.contains("lunachat-admin.ignore: true"));
+            assertTrue(metadata.contains("admin translate all on"));
+            assertTrue(metadata.contains("lunachat-admin.translation: true"));
         }
     }
 }

@@ -57,4 +57,34 @@ class AuthorityPlayerPreferencesStoreTest {
         assertFalse(preferences.translationEnabled());
         assertTrue(Files.readString(directory.resolve("player-preferences.properties")).contains("schema=2"));
     }
+
+    @Test void enablingAllUpdatesOnlineAndOfflineSavedPreferencesWithoutChangingOtherFields() throws Exception {
+        UUID offlineWithLocale = UUID.randomUUID();
+        UUID offlineDisabled = UUID.randomUUID();
+        UUID ignored = UUID.randomUUID();
+        UUID adminIgnored = UUID.randomUUID();
+        UUID onlineWithoutSavedRecord = UUID.randomUUID();
+        AuthorityPlayerPreferencesStore store = new AuthorityPlayerPreferencesStore(directory);
+        store.update(PlayerPreferencesCodec.Mutation.translationLanguage(offlineWithLocale, "ja"));
+        store.update(PlayerPreferencesCodec.Mutation.translationEnabled(offlineDisabled, false));
+        store.update(PlayerPreferencesCodec.Mutation.adminIgnore(offlineWithLocale, adminIgnored, true));
+        store.update(new PlayerPreferencesCodec.Mutation(offlineDisabled, ignored, true));
+
+        var onlineStates = store.enableTranslationForAll(Set.of(onlineWithoutSavedRecord));
+
+        assertTrue(store.get(offlineWithLocale).translationEnabled());
+        assertEquals("ja", store.get(offlineWithLocale).translationLanguage());
+        assertEquals(Set.of(adminIgnored), store.get(offlineWithLocale).adminIgnoredPlayers());
+        assertTrue(store.get(offlineDisabled).translationEnabled());
+        assertEquals(Set.of(ignored), store.get(offlineDisabled).ignoredPlayers());
+        assertTrue(onlineStates.get(onlineWithoutSavedRecord).translationEnabled());
+
+        AuthorityPlayerPreferencesStore restarted = new AuthorityPlayerPreferencesStore(directory);
+        assertTrue(restarted.get(offlineWithLocale).translationEnabled());
+        assertEquals("ja", restarted.get(offlineWithLocale).translationLanguage());
+        assertEquals(Set.of(adminIgnored), restarted.get(offlineWithLocale).adminIgnoredPlayers());
+        assertTrue(restarted.get(offlineDisabled).translationEnabled());
+        assertEquals(Set.of(ignored), restarted.get(offlineDisabled).ignoredPlayers());
+        assertTrue(restarted.get(onlineWithoutSavedRecord).translationEnabled());
+    }
 }

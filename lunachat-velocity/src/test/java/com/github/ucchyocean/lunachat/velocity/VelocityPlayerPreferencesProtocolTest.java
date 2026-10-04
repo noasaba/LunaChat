@@ -24,11 +24,17 @@ class VelocityPlayerPreferencesProtocolTest {
 
     @Test void paperReadsAndAtomicallyUpdatesOnlyItsConnectedPlayersPreferences() throws Exception {
         UUID owner = UUID.randomUUID();
+        UUID remoteOwner = UUID.randomUUID();
         UUID target = UUID.randomUUID();
         AtomicReference<String> currentServer = new AtomicReference<>("backend-a");
         ServerInfo info = new ServerInfo("backend-a", new InetSocketAddress("127.0.0.1", 25565));
+        ServerInfo remoteBackendInfo = new ServerInfo("backend-b", new InetSocketAddress("127.0.0.1", 25566));
         ServerConnection connection = stub(ServerConnection.class, (method, args) -> switch (method.getName()) {
             case "getServerInfo" -> new ServerInfo(currentServer.get(), new InetSocketAddress("127.0.0.1", 25565));
+            default -> defaultValue(method.getReturnType());
+        });
+        ServerConnection remoteConnection = stub(ServerConnection.class, (method, args) -> switch (method.getName()) {
+            case "getServerInfo" -> remoteBackendInfo;
             default -> defaultValue(method.getReturnType());
         });
         com.velocitypowered.api.proxy.Player player = stub(com.velocitypowered.api.proxy.Player.class,
@@ -37,22 +43,36 @@ class VelocityPlayerPreferencesProtocolTest {
                     case "getUsername" -> "Owner";
                     case "isActive" -> true;
                     case "getCurrentServer" -> Optional.of(connection);
+                default -> defaultValue(method.getReturnType());
+                });
+        com.velocitypowered.api.proxy.Player remotePlayer = stub(com.velocitypowered.api.proxy.Player.class,
+                (method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> remoteOwner;
+                    case "getUsername" -> "RemoteOwner";
+                    case "isActive" -> true;
+                    case "getCurrentServer" -> Optional.of(remoteConnection);
                     default -> defaultValue(method.getReturnType());
                 });
-        MinecraftChannelIdentifier channel = MinecraftChannelIdentifier.create("lunachat", "network_v11");
+        List<com.velocitypowered.api.proxy.Player> onlinePlayers = List.of(player, remotePlayer);
+        MinecraftChannelIdentifier channel = MinecraftChannelIdentifier.create(
+                "lunachat", "network_v" + NetworkProtocol.VERSION);
         SecureFrameCodec secure = new SecureFrameCodec(NetworkProtocol.VERSION, new byte[32],
                 new ReplayWindow(128), Clock.systemUTC());
         List<SecureFrame> sent = new ArrayList<>();
         ServerInfo backendInfo = new ServerInfo("backend-a", new InetSocketAddress("127.0.0.1", 25565));
-        ServerInfo remoteBackendInfo = new ServerInfo("backend-b", new InetSocketAddress("127.0.0.1", 25566));
         List<RegisteredServer> backends = List.of(registered(backendInfo, sent, secure),
                 registered(remoteBackendInfo, sent, secure));
+        AuthorityPlayerPreferencesStore seed = new AuthorityPlayerPreferencesStore(directory);
+        seed.update(PlayerPreferencesCodec.Mutation.translationLanguage(remoteOwner, "ja"));
+        seed.update(PlayerPreferencesCodec.Mutation.translationEnabled(remoteOwner, false));
+        seed.update(new PlayerPreferencesCodec.Mutation(remoteOwner, target, true));
         ProxyServer proxy = stub(ProxyServer.class, (method, args) -> switch (method.getName()) {
             case "getAllServers" -> backends;
-            case "getAllPlayers" -> List.of(player);
+            case "getAllPlayers" -> onlinePlayers;
             case "getServer" -> backends.stream()
                     .filter(server -> server.getServerInfo().getName().equals(args[0])).findFirst();
-            case "getPlayer" -> Optional.of(player);
+            case "getPlayer" -> onlinePlayers.stream()
+                    .filter(online -> online.getUniqueId().equals(args[0])).findFirst();
             default -> defaultValue(method.getReturnType());
         });
 
@@ -125,6 +145,29 @@ class VelocityPlayerPreferencesProtocolTest {
             assertEquals(Set.of(target), stored.adminIgnoredPlayers());
             assertNull(stored.translationLanguage());
             assertFalse(stored.translationEnabled());
+
+            UUID enableAllId = UUID.randomUUID();
+            int beforeEnableAll = sent.size();
+            send(authority, secure, channel, info, session, 10, FrameType.PLAYER_PREFERENCES_SET,
+                    enableAllId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminTranslationEnableAll(owner)));
+            var enabledActor = response(sent, codec, enableAllId);
+            assertEquals("OK", enabledActor.status());
+            assertTrue(enabledActor.preferences().translationEnabled());
+            Map<UUID, PlayerPreferencesCodec.Preferences> pushed = new HashMap<>();
+            for (SecureFrame frame : sent.subList(beforeEnableAll, sent.size())) {
+                if (frame.type() != FrameType.PLAYER_PREFERENCES_STATE
+                        || Objects.equals(enableAllId, frame.logicalMessageId())) continue;
+                var state = codec.decodeState(frame.payload());
+                if ("OK".equals(state.status())) pushed.put(state.preferences().owner(), state.preferences());
+            }
+            assertTrue(pushed.get(owner).translationEnabled(), "online owner on source Paper should receive a push");
+            assertTrue(pushed.get(remoteOwner).translationEnabled(), "online owner on another Paper should receive a push");
+            assertEquals("ja", pushed.get(remoteOwner).translationLanguage());
+            assertEquals(Set.of(target), pushed.get(remoteOwner).ignoredPlayers());
+            var persistedRemote = new AuthorityPlayerPreferencesStore(directory).get(remoteOwner);
+            assertTrue(persistedRemote.translationEnabled());
+            assertEquals("ja", persistedRemote.translationLanguage());
+            assertEquals(Set.of(target), persistedRemote.ignoredPlayers());
         }
     }
 

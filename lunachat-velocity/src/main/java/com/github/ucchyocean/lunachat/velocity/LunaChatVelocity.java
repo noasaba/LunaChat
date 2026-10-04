@@ -37,8 +37,9 @@ import java.util.Map;
 public final class LunaChatVelocity implements LunaChatApiProvider {
     public static final MinecraftChannelIdentifier CHANNEL = MinecraftChannelIdentifier.create(
             "lunachat", "network_v" + NetworkProtocol.VERSION);
-    private static final MinecraftChannelIdentifier PREVIOUS_CHANNEL =
-            MinecraftChannelIdentifier.create("lunachat", "network_v10");
+    private static final java.util.List<MinecraftChannelIdentifier> PREVIOUS_CHANNELS = java.util.List.of(
+            MinecraftChannelIdentifier.create("lunachat", "network_v11"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v10"));
     private final ProxyServer proxy;
     private final Logger logger;
     private final Path dataDirectory;
@@ -69,7 +70,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
             int pending = VelocityNetworkConfig.bounded(config, "maxPending", 256);
             int receipts = VelocityNetworkConfig.bounded(config, "receiptCapacity", 4096);
             proxy.getChannelRegistrar().register(CHANNEL);
-            proxy.getChannelRegistrar().register(PREVIOUS_CHANNEL);
+            PREVIOUS_CHANNELS.forEach(proxy.getChannelRegistrar()::register);
             AuthorityChannelStore store = new AuthorityChannelStore(dataDirectory);
             authority = new VelocityNetworkAuthority(proxy, logger, CHANNEL, store, secret, pending, receipts);
             svsyncVisibility = SVSyncVisibilityIntegration.connect(proxy, logger, this::queueVisibilityChange).orElse(null);
@@ -87,10 +88,10 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
 
     @Subscribe
     public void onPluginMessage(PluginMessageEvent event) {
-        if (PREVIOUS_CHANNEL.equals(event.getIdentifier())) {
+        if (PREVIOUS_CHANNELS.contains(event.getIdentifier())) {
             event.setResult(PluginMessageEvent.ForwardResult.handled());
             if (oldWireWarningLogged.compareAndSet(false, true)) {
-                logger.warn("Rejected LunaChat wire 10 backend: wire 11 is required; upgrade Paper and Velocity together.");
+                logger.warn("Rejected older LunaChat backend wire; wire 12 is required. Upgrade Paper and Velocity together.");
             }
             return;
         }
@@ -210,7 +211,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         }
         VelocityAuthorityCommand.unregister(proxy.getCommandManager());
         proxy.getChannelRegistrar().unregister(CHANNEL);
-        proxy.getChannelRegistrar().unregister(PREVIOUS_CHANNEL);
+        PREVIOUS_CHANNELS.forEach(proxy.getChannelRegistrar()::unregister);
     }
 
     @Override public Optional<LunaChatIntegrationApi> current() {

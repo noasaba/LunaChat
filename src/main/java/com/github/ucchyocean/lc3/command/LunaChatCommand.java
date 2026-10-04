@@ -92,6 +92,12 @@ public class LunaChatCommand {
      */
     public boolean execute(ChannelMember sender, String label, String[] args) {
 
+        // Admin subcommands have distinct permission nodes, so dispatch them
+        // before the generic common-command permission check.
+        if (args.length >= 1 && args[0].equalsIgnoreCase("admin")) {
+            return AdminIgnoreCommand.run(sender, label, args);
+        }
+
         // チャンネルチャットが無効でも利用できるコマンドはここで処理する
         // （hide, unhide, dic, dictionary, reload）
         if ( args.length >= 1 ) {
@@ -158,7 +164,12 @@ public class LunaChatCommand {
      * @return 補完候補
      */
     public List<String> onTabComplete(ChannelMember sender, String label, String[] args) {
-        if (args.length >= 2 && args[0].equalsIgnoreCase("admin")) {
+        if (args.length == 1 && "admin".startsWith(args[0].toLowerCase(java.util.Locale.ROOT))
+                && (sender.hasPermission(AdminIgnoreCommand.PERMISSION_NODE)
+                    || sender.hasPermission(AdminTranslateCommand.PERMISSION_NODE))) {
+            return List.of("admin");
+        }
+        if (args.length >= 1 && args[0].equalsIgnoreCase("admin")) {
             return AdminIgnoreCommand.tabComplete(sender, args);
         }
         if ( args.length == 1 ) {

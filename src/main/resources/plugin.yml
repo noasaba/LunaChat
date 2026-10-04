@@ -38,6 +38,7 @@ commands:
            /<command> unignore (player) - show that player's chat again.
            /<command> admin ignore (player1) (player2) - hide player2's chat from player1.
            /<command> admin unignore (player1) (player2) - show player2's chat to player1 again.
+           /<command> admin translate all on - enable translations for all network players.
            /<command> info [channel] - display the information of the channel.
            /<command> log [channel] [key=value...] - display the logs of the channel.
            /<command> create (channel) - create the channel.
@@ -256,7 +257,7 @@ permissions:
     description: dictionary command permission
     default: op
   lunachat-admin.translation:
-    description: translation phrase command permission
+    description: translation administration and phrase command permission
     default: op
   lunachat-admin.set:
     description: set command permission

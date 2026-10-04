@@ -19,7 +19,7 @@ player can chat and receive messages normally. Hidden players are not suggested
 or resolved unless already visible to the command sender.
 
 In network-edge mode, Velocity is the durable authority. Paper reads and updates
-personal ignore settings over authenticated wire 11 frames; Velocity accepts
+personal ignore settings over authenticated wire 12 frames; Velocity accepts
 those changes only when the owner is connected through the requesting backend.
 The admin command requires `lunachat-admin.ignore`, can target a player on
 another backend or offline, and stores the enforced relationship separately so

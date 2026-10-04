@@ -125,6 +125,12 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   all backends. Phrase matching is case-sensitive and normalized like the
   provider cache. Phrase entries remain in YAML, not in the translation DB;
   manual file edits take effect after `/lc reload`.
+- A network administrator can enable translation for all players with
+  `/lc admin translate all on` (`lunachat-admin.translation`). Velocity saves
+  the change with player preferences and immediately pushes updated settings to
+  online users across backends; saved offline users are updated as well. Locale
+  and ignore preferences are preserved. Paper and Velocity must both use wire
+  12 for this operation.
 - No provider request is made when there are no recipients, all recipients
   share the source language, or all required translations are already cached or
   match the custom phrase file. Repeated recipient target locales share the

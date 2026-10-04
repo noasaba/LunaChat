@@ -50,6 +50,33 @@ final class AuthorityPlayerPreferencesStore {
     synchronized Set<UUID> ignoredPlayers(UUID owner) { return preference(owner).ignored(); }
     synchronized Set<UUID> adminIgnoredPlayers(UUID owner) { return preference(owner).adminIgnored(); }
 
+    /** Updates every persisted owner and online player with one durable write. */
+    synchronized Map<UUID, PlayerPreferencesCodec.Preferences> enableTranslationForAll(Set<UUID> onlineOwners)
+            throws IOException {
+        if (onlineOwners == null || onlineOwners.stream().anyMatch(owner -> owner == null)) {
+            throw new IOException("invalid online player set");
+        }
+        Map<UUID, Preference> before = new HashMap<>(preferences);
+        Set<UUID> affected = new HashSet<>(preferences.keySet());
+        affected.addAll(onlineOwners);
+        for (UUID owner : affected) {
+            Preference current = preferences.getOrDefault(owner, Preference.defaults());
+            Preference next = new Preference(current.ignored(), current.adminIgnored(), current.language(), true);
+            if (next.isDefault()) preferences.remove(owner);
+            else preferences.put(owner, next);
+        }
+        try {
+            save();
+        } catch (IOException failure) {
+            preferences.clear();
+            preferences.putAll(before);
+            throw failure;
+        }
+        Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates = new HashMap<>();
+        for (UUID owner : onlineOwners) onlineStates.put(owner, preference(owner).encoded(owner));
+        return Map.copyOf(onlineStates);
+    }
+
     synchronized PlayerPreferencesCodec.Preferences update(PlayerPreferencesCodec.Mutation mutation) throws IOException {
         if (mutation == null) throw new IOException("missing player preference update");
         UUID owner = mutation.owner();

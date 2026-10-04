@@ -35,13 +35,16 @@ public final class AdminIgnoreCommand extends LunaChatSubCommand {
      */
     public static boolean run(ChannelMember sender, String label, String[] args) {
         if (args.length == 0 || !args[0].equalsIgnoreCase("admin")) return false;
-        if (!sender.hasPermission(PERMISSION_NODE)) {
-            sender.sendMessage("§cこの操作には権限 " + PERMISSION_NODE + " が必要です。");
-            return true;
+        if (args.length >= 2 && args[1].equalsIgnoreCase("translate")) {
+            return AdminTranslateCommand.run(sender, label, args);
         }
         if (args.length < 2 || !(args[1].equalsIgnoreCase("ignore")
                 || args[1].equalsIgnoreCase("unignore"))) {
             sendUsage(sender, label);
+            return true;
+        }
+        if (!sender.hasPermission(PERMISSION_NODE)) {
+            sender.sendMessage("§cこの操作には権限 " + PERMISSION_NODE + " が必要です。");
             return true;
         }
         boolean ignoring = args[1].equalsIgnoreCase("ignore");
@@ -99,15 +102,35 @@ public final class AdminIgnoreCommand extends LunaChatSubCommand {
 
     /** Returns online-player suggestions for the admin subcommand's current arguments. */
     public static List<String> tabComplete(ChannelMember sender, String[] args) {
-        if (!sender.hasPermission(PERMISSION_NODE) || args.length < 2 || args.length > 4
-                || !args[0].equalsIgnoreCase("admin")) {
+        if (args.length == 1) {
+            String prefix = args[0].toLowerCase(Locale.ROOT);
+            return (sender.hasPermission(PERMISSION_NODE)
+                    || sender.hasPermission(AdminTranslateCommand.PERMISSION_NODE))
+                    && "admin".startsWith(prefix) ? List.of("admin") : List.of();
+        }
+        if (args.length < 2 || args.length > 4 || !args[0].equalsIgnoreCase("admin")) {
             return List.of();
         }
         if (args.length == 2) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            return List.of("ignore", "unignore").stream()
-                    .filter(value -> value.startsWith(prefix)).toList();
+            List<String> matches = new ArrayList<>();
+            if (sender.hasPermission(PERMISSION_NODE)) {
+                for (String value : List.of("ignore", "unignore")) {
+                    if (value.startsWith(prefix)) matches.add(value);
+                }
+            }
+            if (sender.hasPermission(AdminTranslateCommand.PERMISSION_NODE)
+                    && "translate".startsWith(prefix)) matches.add("translate");
+            return matches;
         }
+        if (args[1].equalsIgnoreCase("translate")) {
+            if (!sender.hasPermission(AdminTranslateCommand.PERMISSION_NODE)) return List.of();
+            if (args.length == 3) return "all".startsWith(args[2].toLowerCase(Locale.ROOT))
+                    ? List.of("all") : List.of();
+            return args[2].equalsIgnoreCase("all")
+                    && "on".startsWith(args[3].toLowerCase(Locale.ROOT)) ? List.of("on") : List.of();
+        }
+        if (!sender.hasPermission(PERMISSION_NODE)) return List.of();
         if (!args[1].equalsIgnoreCase("ignore") && !args[1].equalsIgnoreCase("unignore")) {
             return List.of();
         }
@@ -124,5 +147,8 @@ public final class AdminIgnoreCommand extends LunaChatSubCommand {
         sender.sendMessage("§6/" + label + " admin ignore <player1> <player2>");
         sender.sendMessage("§6/" + label + " admin unignore <player1> <player2>");
         sender.sendMessage("§7player1の無視設定を変更します。player2本人の発言は妨げません。");
+        if (sender.hasPermission(AdminTranslateCommand.PERMISSION_NODE)) {
+            AdminTranslateCommand.sendUsage(sender, label);
+        }
     }
 }

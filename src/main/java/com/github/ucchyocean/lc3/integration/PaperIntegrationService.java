@@ -278,9 +278,7 @@ public final class PaperIntegrationService {
     public java.util.concurrent.CompletableFuture<com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State>
             playerIgnorePreferences(UUID playerId) {
         if (networkEdge != null) return networkEdge.requestPlayerPreferences(playerId);
-        return java.util.concurrent.CompletableFuture.completedFuture(new com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State(
-                "OK", new com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.Preferences(
-                        playerId, playerIgnorePreferences.get(playerId))));
+        return java.util.concurrent.CompletableFuture.completedFuture(cachedPlayerPreferences(playerId));
     }
 
     public boolean isPlayerIgnoring(UUID recipientId, UUID senderId) {
@@ -431,6 +429,15 @@ public final class PaperIntegrationService {
             translationPreferences.setTranslationEnabled(playerId, enabled);
             return java.util.concurrent.CompletableFuture.completedFuture(cachedPlayerPreferences(playerId));
         } catch (IOException failure) { return java.util.concurrent.CompletableFuture.failedFuture(failure); }
+    }
+
+    /** Enables automatic translation for every saved and currently online network player. */
+    public java.util.concurrent.CompletableFuture<com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State>
+            enableAllPlayerTranslations(UUID actor) {
+        if (networkEdge != null) return networkEdge.enableAllPlayerTranslations(actor);
+        return java.util.concurrent.CompletableFuture.completedFuture(new
+                com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State("UNAVAILABLE",
+                cachedPlayerPreferences(actor).preferences()));
     }
 
     public void playerDisconnected(UUID playerId) {

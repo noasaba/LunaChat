@@ -23,6 +23,9 @@ class PlayerPreferencesCodecTest {
         assertEquals(clearLanguage, codec.decodeMutation(codec.encodeMutation(clearLanguage)));
         var disableTranslation = PlayerPreferencesCodec.Mutation.translationEnabled(owner, false);
         assertEquals(disableTranslation, codec.decodeMutation(codec.encodeMutation(disableTranslation)));
+        var enableAllTranslations = PlayerPreferencesCodec.Mutation.adminTranslationEnableAll(owner);
+        assertEquals(enableAllTranslations,
+                codec.decodeMutation(codec.encodeMutation(enableAllTranslations)));
         var state = new PlayerPreferencesCodec.State("OK",
                 new PlayerPreferencesCodec.Preferences(owner, Set.of(target), Set.of(UUID.randomUUID()),
                         "zh-Hans", false));

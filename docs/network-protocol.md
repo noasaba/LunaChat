@@ -1,7 +1,7 @@
 # LCN2 network protocol
 
 LCN2 is an internal LunaChat protocol, independent of LunaBridge.
-Wire version 11 runs on `lunachat:network_v11` and has separate logical and secure
+Wire version 12 runs on `lunachat:network_v12` and has separate logical and secure
 frame identities.
 
 Each secure frame authenticates protocol, session UUID, startup epoch,
@@ -74,8 +74,9 @@ and UNKNOWN means the provider is still synchronizing. UNKNOWN is retried three
 times; if it remains unresolved the notification is withheld from normal users
 and a diagnostic is logged. Presence is not observed or retransmitted by
 LunaBridge. Earlier wire 8 added the LOGIN reveal event and wire 9 added the
-routed chat source locale described above. Current wire 11 carries network-wide
-player preference frames; older wires are incompatible and must not be mixed.
+routed chat source locale described above. Wire 11 introduced network-wide
+player preference frames; wire 12 adds the administrator translation-enable-all
+mutation. Older wires are incompatible and must not be mixed.
 A mixed deployment is unavailable until every component is upgraded.
 
 Seeing a `PRESENCE` event therefore does not mean that the player became Vanish;
