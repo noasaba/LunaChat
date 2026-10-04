@@ -158,10 +158,10 @@ async function main() {
   const helloCursor = received.get(receiverName).length;
   const senderHelloCursor = received.get(senderName).length;
   sender.chat('hello');
-  await waitFor(receiverName, helloCursor,
-    (entry) => entry.raw.includes('こんにちは') && entry.raw.includes('hello'), 'translated hello');
-  await assertCount(receiverName, helloCursor,
-    (entry) => entry.raw.includes('こんにちは') && entry.raw.includes('hello'), 1, 'translated hello');
+  const translatedHello = (entry) => entry.raw.includes('こんにちは')
+    && entry.raw.includes('hello') && entry.raw.includes('gray');
+  await waitFor(receiverName, helloCursor, translatedHello, 'translated hello with gray original');
+  await assertCount(receiverName, helloCursor, translatedHello, 1, 'translated hello');
   await waitFor(senderName, senderHelloCursor, (entry) => entry.raw.includes('hello'), 'sender hello echo');
   await assertCount(senderName, senderHelloCursor, (entry) => entry.raw.includes('hello'), 1, 'sender hello echo');
 

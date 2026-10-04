@@ -217,6 +217,24 @@ public class PaperTranslationDispatcherTest {
     }
 
     @Test
+    public void translationStatusRejectsAnEmptyAllowedLanguageList() throws Exception {
+        java.io.File directory = temporary.newFolder("empty-translation-languages");
+        Files.writeString(directory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  allowed-languages: []\n  provider: openai\n"
+                        + "  providers:\n    openai:\n      api-key-env: LC_TEST_OPENAI_KEY\n"
+                        + "      model: test-model\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(directory, null);
+
+        var status = PaperTranslationDispatcher.translationRuntimeStatus(config,
+                name -> "test-key-present");
+
+        assertFalse(status.ready());
+        assertTrue(status.reason().contains("translation.allowed-languages contains no valid language tags"));
+        assertTrue(status.toAdminMessage().contains("API翻訳リクエストは送信されません"));
+        assertFalse(status.toAdminMessage().contains("test-key-present"));
+    }
+
+    @Test
     public void missingOllamaModelAndCompatibleEndpointReportTheirActualSettings() throws Exception {
         java.io.File ollamaDirectory = temporary.newFolder("missing-ollama-model");
         Files.writeString(ollamaDirectory.toPath().resolve("config.yml"),

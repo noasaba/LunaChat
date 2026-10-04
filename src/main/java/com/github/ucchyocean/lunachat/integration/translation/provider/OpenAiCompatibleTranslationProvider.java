@@ -99,9 +99,17 @@ public final class OpenAiCompatibleTranslationProvider extends AbstractHttpTrans
 
     private static URI chatCompletionsEndpoint(URI baseUrl) {
         String value = baseUrl.toString();
-        while (value.endsWith("/")) value = value.substring(0, value.length() - 1);
-        if (!value.endsWith("/chat/completions")) value += "/chat/completions";
-        return URI.create(value);
+        int suffixStart = value.length();
+        int queryStart = value.indexOf('?');
+        int fragmentStart = value.indexOf('#');
+        if (queryStart >= 0) suffixStart = Math.min(suffixStart, queryStart);
+        if (fragmentStart >= 0) suffixStart = Math.min(suffixStart, fragmentStart);
+
+        String path = value.substring(0, suffixStart);
+        String suffix = value.substring(suffixStart);
+        while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        if (!path.endsWith("/chat/completions")) path += "/chat/completions";
+        return URI.create(path + suffix);
     }
 
     private static String requireNonBlank(String value, String name) {

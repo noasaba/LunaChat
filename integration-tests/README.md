@@ -87,6 +87,12 @@ node integration-tests/network-translation-e2e.js
 The script defaults to Minecraft 26.2 and test usernames `LCProbeJa26` and `LCProbeEn26`;
 `MC_VERSION`, `MC_TRANSLATION_RECEIVER`, and `MC_TRANSLATION_SENDER` can override them.
 
+To exercise the actual Gemini API, use `network-gemini-e2e.js` on the same isolated stack after
+setting `translation.provider: gemini` and making the configured API-key environment variable
+available to both Paper JVMs. The test sends one short synthetic English sentence, then verifies
+that the Japanese translation and gray original arrive exactly once. It refuses non-loopback hosts
+and online players, and it does not print or persist the API key.
+
 ## Automated LunaBridge external-publish API E2E
 
 `network-bridge-api-e2e.js` exercises the public Velocity `LunaChatApiProvider`

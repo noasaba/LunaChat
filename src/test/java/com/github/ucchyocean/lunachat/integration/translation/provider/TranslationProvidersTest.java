@@ -36,6 +36,7 @@ public class TranslationProvidersTest {
     private URI endpoint;
     private final AtomicReference<Function<String, String>> response = new AtomicReference<>();
     private final AtomicReference<String> lastRequest = new AtomicReference<>();
+    private final AtomicReference<String> lastRequestUri = new AtomicReference<>();
     private final AtomicReference<String> lastAuthorization = new AtomicReference<>();
     private final AtomicReference<String> lastGoogleKey = new AtomicReference<>();
 
@@ -43,6 +44,7 @@ public class TranslationProvidersTest {
     public void startServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {
+            lastRequestUri.set(exchange.getRequestURI().toString());
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             lastRequest.set(body);
             lastAuthorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
@@ -137,6 +139,30 @@ public class TranslationProvidersTest {
         new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), endpoint, "secret-do-not-copy",
                 "mock-model", Map.of(), Duration.ofSeconds(2)).translate(plain).toCompletableFuture().join();
         assertTrue(!lastRequest.get().contains("secret-do-not-copy"));
+    }
+
+    @Test
+    public void openAiCompatibleEndpointPreservesQueryForBaseAndFullEndpointUrls() {
+        response.set(body -> openAiResponse("translated"));
+        TranslationRequest plain = new TranslationRequest("hello", LanguageTag.of("ja"), LanguageTag.of("en"),
+                new TranslationProfile("mock", "mock-model", "test"));
+
+        URI baseWithQuery = URI.create(endpoint + "/v1?api-version=2025-01-01&deployment=chat%20model");
+        new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), baseWithQuery, "", "mock-model",
+                Map.of(), Duration.ofSeconds(2)).translate(plain).toCompletableFuture().join();
+        assertEquals("/v1/chat/completions?api-version=2025-01-01&deployment=chat%20model", lastRequestUri.get());
+
+        URI fullEndpointWithQuery = URI.create(endpoint
+                + "/v1/chat/completions?api-version=2025-01-01&deployment=chat%20model");
+        new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), fullEndpointWithQuery, "", "mock-model",
+                Map.of(), Duration.ofSeconds(2)).translate(plain).toCompletableFuture().join();
+        assertEquals("/v1/chat/completions?api-version=2025-01-01&deployment=chat%20model", lastRequestUri.get());
+
+        URI fullEndpointWithTrailingSlash = URI.create(endpoint
+                + "/v1/chat/completions/?api-version=2025-01-01");
+        new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), fullEndpointWithTrailingSlash, "",
+                "mock-model", Map.of(), Duration.ofSeconds(2)).translate(plain).toCompletableFuture().join();
+        assertEquals("/v1/chat/completions?api-version=2025-01-01", lastRequestUri.get());
     }
 
     @Test

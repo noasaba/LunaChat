@@ -28,7 +28,9 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +43,8 @@ import java.util.logging.Logger;
 
 /** Paper-local player language preferences and translated delivery. */
 final class PaperTranslationDispatcher implements AutoCloseable {
+    private static final int MAX_PENDING_DELIVERIES = 128;
+    private static final int MAX_DELIVERIES_PER_TICK = 64;
     private static final AtomicInteger PENDING_DELIVERIES = new AtomicInteger();
     private static final ConcurrentHashMap<java.util.UUID, DeliveryQueue> DELIVERY_QUEUES = new ConcurrentHashMap<>();
 
@@ -71,41 +75,47 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             new EnumMap<>(TranslationResult.Status.class);
     private volatile TranslationPhraseBook phraseBook;
 
+    private record DeliveryAction(Runnable action, boolean counted) {}
+
     private static final class DeliveryQueue {
         private long issued;
         private long next;
-        private final TreeMap<Long, Runnable> ready = new TreeMap<>();
+        private final TreeMap<Long, DeliveryAction> ready = new TreeMap<>();
+        private final Deque<DeliveryAction> pending = new ArrayDeque<>();
+        private boolean drainScheduled;
     }
 
     private static final class DeliverySlot {
         private final Player recipient;
         private final DeliveryQueue queue;
         private final long sequence;
-        private final boolean ordered;
+        private final boolean translationAllowed;
         private boolean completed;
 
-        private DeliverySlot(Player recipient, DeliveryQueue queue, long sequence, boolean ordered) {
+        private DeliverySlot(Player recipient, DeliveryQueue queue, long sequence, boolean translationAllowed) {
             this.recipient = recipient;
             this.queue = queue;
             this.sequence = sequence;
-            this.ordered = ordered;
+            this.translationAllowed = translationAllowed;
         }
 
+        boolean translationAllowed() { return translationAllowed; }
+
         void complete(Runnable action) {
-            if (!ordered) {
-                schedule(recipient, action, 0);
-                return;
-            }
-            java.util.ArrayList<Runnable> readyNow = new java.util.ArrayList<>();
+            boolean shouldSchedule = false;
             synchronized (queue) {
                 if (completed) return;
                 completed = true;
-                queue.ready.put(sequence, action);
-                while (queue.ready.containsKey(queue.next)) readyNow.add(queue.ready.remove(queue.next++));
+                queue.ready.put(sequence, new DeliveryAction(action, translationAllowed));
+                while (queue.ready.containsKey(queue.next)) {
+                    queue.pending.addLast(queue.ready.remove(queue.next++));
+                }
+                if (!queue.pending.isEmpty() && !queue.drainScheduled) {
+                    queue.drainScheduled = true;
+                    shouldSchedule = true;
+                }
             }
-            if (!readyNow.isEmpty()) {
-                scheduleBatch(recipient, readyNow);
-            }
+            if (shouldSchedule) scheduleBatch(recipient, queue);
         }
     }
 
@@ -283,6 +293,9 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
 
         List<String> problems = new ArrayList<>();
+        if (config.getTranslationAllowedLanguages().isEmpty()) {
+            problems.add("translation.allowed-languages contains no valid language tags");
+        }
         String credentialStatus;
         if (credentialRequired) {
             if (environment(keyEnvironment, environmentLookup).isBlank()) {
@@ -473,16 +486,16 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                     || bukkit.getPlayer() == null) continue;
             Player recipient = bukkit.getPlayer();
             DeliverySlot slot = reserve(recipient);
+            if (!slot.translationAllowed()) {
+                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+                continue;
+            }
             if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
                 slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
                 continue;
             }
             LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
             if (source == null || target == null || sameLanguage(source, target)) {
-                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
-                continue;
-            }
-            if (!slot.ordered) {
                 slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
                 continue;
             }
@@ -505,6 +518,12 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (Player recipient : recipients) {
             DeliverySlot slot = reserve(recipient);
+            if (!slot.translationAllowed()) {
+                String original = compose(body, japanizeTemplate, japanizeText);
+                slot.complete(() -> sendIfConnected(recipient,
+                        () -> sendNormal(recipient, original, format, displayName, clickable)));
+                continue;
+            }
             if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
                 String original = compose(body, japanizeTemplate, japanizeText);
                 slot.complete(() -> sendIfConnected(recipient,
@@ -513,12 +532,6 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             }
             LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
             if (source == null || target == null || sameLanguage(source, target)) {
-                String rendered = compose(body, japanizeTemplate, japanizeText);
-                slot.complete(() -> sendIfConnected(recipient,
-                        () -> sendNormal(recipient, rendered, format, displayName, clickable)));
-                continue;
-            }
-            if (!slot.ordered) {
                 String rendered = compose(body, japanizeTemplate, japanizeText);
                 slot.complete(() -> sendIfConnected(recipient,
                         () -> sendNormal(recipient, rendered, format, displayName, clickable)));
@@ -651,13 +664,13 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     private static DeliverySlot reserve(Player recipient) {
-        if (PENDING_DELIVERIES.incrementAndGet() > 128) {
+        boolean translationAllowed = PENDING_DELIVERIES.incrementAndGet() <= MAX_PENDING_DELIVERIES;
+        if (!translationAllowed) {
             PENDING_DELIVERIES.decrementAndGet();
-            return new DeliverySlot(recipient, null, -1, false);
         }
         DeliveryQueue queue = DELIVERY_QUEUES.computeIfAbsent(recipient.getUniqueId(), ignored -> new DeliveryQueue());
         synchronized (queue) {
-            return new DeliverySlot(recipient, queue, queue.issued++, true);
+            return new DeliverySlot(recipient, queue, queue.issued++, translationAllowed);
         }
     }
 
@@ -665,28 +678,47 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         if (Bukkit.getPlayer(recipient.getUniqueId()) == recipient && recipient.isOnline()) action.run();
     }
 
-    private static void schedule(Player recipient, Runnable action, int counted) {
+    private static void scheduleBatch(Player recipient, DeliveryQueue queue) {
         try {
-            Bukkit.getScheduler().runTask(com.github.ucchyocean.lc3.LunaChatBukkit.getInstance(), () -> {
-                try { action.run(); }
-                finally { if (counted > 0) PENDING_DELIVERIES.addAndGet(-counted); }
-            });
+            Bukkit.getScheduler().runTask(com.github.ucchyocean.lc3.LunaChatBukkit.getInstance(),
+                    () -> drainDeliveries(recipient, queue));
         } catch (RuntimeException stopped) {
+            int counted = 0;
+            synchronized (queue) {
+                queue.drainScheduled = false;
+                while (!queue.pending.isEmpty()) {
+                    if (queue.pending.removeFirst().counted()) counted++;
+                }
+            }
             if (counted > 0) PENDING_DELIVERIES.addAndGet(-counted);
         }
     }
 
-    private static void scheduleBatch(Player recipient, java.util.List<Runnable> actions) {
-        try {
-            Bukkit.getScheduler().runTask(com.github.ucchyocean.lc3.LunaChatBukkit.getInstance(), () -> {
-                for (Runnable action : actions) {
-                    try { action.run(); } catch (RuntimeException ignored) {}
-                    finally { PENDING_DELIVERIES.decrementAndGet(); }
+    private static void drainDeliveries(Player recipient, DeliveryQueue queue) {
+        for (int delivered = 0; delivered < MAX_DELIVERIES_PER_TICK; delivered++) {
+            DeliveryAction delivery;
+            synchronized (queue) {
+                delivery = queue.pending.pollFirst();
+                if (delivery == null) {
+                    queue.drainScheduled = false;
+                    return;
                 }
-            });
-        } catch (RuntimeException stopped) {
-            PENDING_DELIVERIES.addAndGet(-actions.size());
+            }
+            try {
+                delivery.action().run();
+            } catch (RuntimeException ignored) {
+                // One bad recipient/plugin callback must not block later ordered deliveries.
+            } finally {
+                if (delivery.counted()) PENDING_DELIVERIES.decrementAndGet();
+            }
         }
+        synchronized (queue) {
+            if (queue.pending.isEmpty()) {
+                queue.drainScheduled = false;
+                return;
+            }
+        }
+        scheduleBatch(recipient, queue);
     }
 
     public static void disconnected(java.util.UUID player) { DELIVERY_QUEUES.remove(player); }
