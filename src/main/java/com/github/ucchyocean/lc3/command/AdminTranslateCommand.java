@@ -21,6 +21,15 @@ final class AdminTranslateCommand {
             sender.sendMessage("§cこの操作には権限 " + PERMISSION_NODE + " が必要です。");
             return true;
         }
+        if (args.length == 3 && args[2].equalsIgnoreCase("status")) {
+            PaperIntegrationService integration = PaperIntegrationService.current();
+            if (integration == null) {
+                sender.sendMessage("§cLunaChatの翻訳設定を利用できません。");
+                return true;
+            }
+            sender.sendMessage(integration.translationProviderStatus());
+            return true;
+        }
         if (args.length != 4 || !args[2].equalsIgnoreCase("all")
                 || !args[3].equalsIgnoreCase("on")) {
             sendUsage(sender, label);
@@ -55,6 +64,7 @@ final class AdminTranslateCommand {
     }
 
     static void sendUsage(ChannelMember sender, String label) {
+        sender.sendMessage("§6/" + label + " admin translate status");
         sender.sendMessage("§6/" + label + " admin translate all on");
     }
 }

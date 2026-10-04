@@ -252,6 +252,12 @@ public final class PaperIntegrationService {
 
     public boolean isTranslationActive() { return translation != null; }
 
+    /** Reports this Paper process' local translation setup without revealing any credential values. */
+    public String translationProviderStatus() {
+        if (plugin == null) return "§c翻訳プロバイダー状態はPaperプラグイン上でのみ確認できます。";
+        return PaperTranslationDispatcher.translationRuntimeStatus(plugin.getLunaChatConfig()).toAdminMessage();
+    }
+
     public Optional<LanguageTag> playerTranslationLanguage(UUID playerId) {
         return translationPreferences.get(playerId);
     }

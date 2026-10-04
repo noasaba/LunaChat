@@ -14,8 +14,9 @@ the configured environment-variable name. They are never printed or included
 in provider error diagnostics. Startup warnings name a missing environment
 variable or provider setting; for example, they distinguish a missing API key
 from a missing compatible endpoint URL or model. The startup message
-`credentials configured` means only that the configured environment variable
-is non-empty; it does not validate the key or the provider account. Runtime fallback warnings identify
+`credentials present (not validated)` means only that the configured
+environment variable is non-empty; it does not validate the key or provider
+account. Runtime fallback warnings identify
 the provider, model, and fallback status at most once per minute per status.
 They never log the chat body, credential, or provider response body. For
 example, an OpenAI-compatible endpoint uses:
@@ -73,9 +74,9 @@ process** before it starts. Merely entering the environment-variable name in
 YAML does not configure the credential. If startup reports that provider
 `gemini` is unavailable because `GEMINI_API_KEY` is not set or is empty,
 provider requests will not be sent; messages remain original except for any
-matching custom phrase mappings. A “credentials configured” startup message
-only checks that the variable is non-empty, not that the key is valid; a real
-translation is needed to verify provider access.
+matching custom phrase mappings. A “credentials present (not validated)” startup
+message only checks that the variable is non-empty, not that the key is valid;
+a real translation is needed to verify provider access.
 
 An opt-in adapter-level live API check is available for maintainers with a
 rotated test key. It makes one short request and verifies that a protected URL
@@ -174,6 +175,13 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   online users across backends; saved offline users are updated as well. Locale
   and ignore preferences are preserved. Paper and Velocity must both use wire
   13 for this operation.
+- Administrators can inspect the local Paper provider setup with
+  `/lc admin translate status` (`lunachat-admin.translation`). It reports the
+  selected provider/model and any missing setting or environment-variable name;
+  it never prints a credential or provider URL. Run it on each backend because
+  provider configuration and credentials are local to each Paper process. A
+  ready result means configuration is present, not that the remote API key has
+  been validated.
 - No provider request is made when there are no recipients, all recipients
   share the source language, or all required translations are already cached or
   match the custom phrase file. Repeated recipient target locales share the

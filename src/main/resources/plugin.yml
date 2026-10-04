@@ -38,6 +38,7 @@ commands:
            /<command> unignore (player) - show that player's chat again.
            /<command> admin ignore (player1) (player2) - hide player2's chat from player1.
            /<command> admin unignore (player1) (player2) - show player2's chat to player1 again.
+           /<command> admin translate status - show this Paper server's translation provider readiness.
            /<command> admin translate all on - enable translations for all network players.
            /<command> info [channel] - display the information of the channel.
            /<command> log [channel] [key=value...] - display the logs of the channel.

@@ -45,6 +45,20 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     private static final ConcurrentHashMap<java.util.UUID, DeliveryQueue> DELIVERY_QUEUES = new ConcurrentHashMap<>();
 
     record TranslationCacheCapacities(int inMemoryMaximumSize, int persistentMaximumSize) {}
+    record TranslationRuntimeStatus(boolean enabled, boolean knownProvider, String provider, String model,
+            String credentialStatus, String reason) {
+        boolean ready() { return enabled && knownProvider && reason == null; }
+
+        String toAdminMessage() {
+            if (!enabled) return "§7このPaperサーバーでは翻訳が無効です（translation.enabled=false）。";
+            String identity = "provider=" + provider + (model.isBlank() ? "" : ", model=" + model);
+            if (!knownProvider) return "§c翻訳プロバイダーが未対応です（" + identity + "）。";
+            if (!ready()) return "§c翻訳APIは利用不可です（" + identity + "): " + reason
+                    + "。API翻訳リクエストは送信されません。";
+            return "§a翻訳プロバイダー設定あり（" + identity + ", credentials=" + credentialStatus
+                    + "）。キーの有効性はまだ検証されていません。";
+        }
+    }
 
     private final LunaChatConfig config;
     private final TranslationService service;
@@ -123,8 +137,16 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger,
             PlayerTranslationPreferences preferences, Function<String, String> environmentLookup) {
         TranslationPhraseBook phraseBook = loadPhraseBook(logger);
-        if (!config.isTranslationEnabled()) return null;
+        TranslationRuntimeStatus runtimeStatus = translationRuntimeStatus(config, environmentLookup);
+        if (!runtimeStatus.enabled()) return null;
         String providerId = config.getTranslationProvider();
+        if (!runtimeStatus.knownProvider()) {
+            logger.warning("LunaChat translation is enabled but provider is unknown; messages remain untranslated.");
+            return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences, logger);
+        }
+        if (!runtimeStatus.ready()) {
+            return unavailable(logger, providerId, runtimeStatus.reason(), config, phraseBook, preferences);
+        }
         Duration timeout = Duration.ofMillis(config.getTranslationTimeoutMillis());
         HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build();
         String model;
@@ -133,58 +155,37 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             switch (providerId) {
                 case "deepl" -> {
                     String key = environment(config.getTranslationDeepLKeyEnv(), environmentLookup);
-                    if (key.isBlank()) return unavailable(logger, providerId,
-                            missingEnvironmentVariable(config.getTranslationDeepLKeyEnv()), config, phraseBook,
-                            preferences);
                     boolean free = key.endsWith(":fx");
                     provider = new DeepLTranslationProvider(client, key, free, timeout);
-                    model = free ? "deepl-free" : "deepl-pro";
+                    model = runtimeStatus.model();
                 }
                 case "google", "google-cloud" -> {
                     String key = environment(config.getTranslationGoogleKeyEnv(), environmentLookup);
-                    if (key.isBlank()) return unavailable(logger, providerId,
-                            missingEnvironmentVariable(config.getTranslationGoogleKeyEnv()), config, phraseBook,
-                            preferences);
                     provider = new GoogleCloudTranslationProvider(client, key, timeout);
-                    model = "cloud-translation-v2";
+                    model = runtimeStatus.model();
                 }
                 case "openai" -> {
                     String key = environment(config.getTranslationOpenAiKeyEnv(), environmentLookup);
-                    if (key.isBlank()) return unavailable(logger, providerId,
-                            missingEnvironmentVariable(config.getTranslationOpenAiKeyEnv()), config, phraseBook,
-                            preferences);
-                    model = config.getTranslationOpenAiModel();
+                    model = runtimeStatus.model();
                     provider = OpenAiCompatibleTranslationProvider.openAi(client, key, model, timeout);
                 }
                 case "gemini" -> {
                     String key = environment(config.getTranslationGeminiKeyEnv(), environmentLookup);
-                    if (key.isBlank()) return unavailable(logger, providerId,
-                            missingEnvironmentVariable(config.getTranslationGeminiKeyEnv()), config, phraseBook,
-                            preferences);
-                    model = config.getTranslationGeminiModel();
+                    model = runtimeStatus.model();
                     provider = new GeminiTranslationProvider(client, key, model, timeout);
                 }
                 case "deepseek" -> {
                     String key = environment(config.getTranslationDeepSeekKeyEnv(), environmentLookup);
-                    if (key.isBlank()) return unavailable(logger, providerId,
-                            missingEnvironmentVariable(config.getTranslationDeepSeekKeyEnv()), config, phraseBook,
-                            preferences);
-                    model = config.getTranslationDeepSeekModel();
+                    model = runtimeStatus.model();
                     provider = OpenAiCompatibleTranslationProvider.deepSeek(client, key, model, timeout);
                 }
                 case "ollama" -> {
-                    model = config.getTranslationOllamaModel();
-                    String missingSettings = missingSettings(providerId, config);
-                    if (missingSettings != null) return unavailable(logger, providerId, missingSettings, config,
-                            phraseBook, preferences);
+                    model = runtimeStatus.model();
                     provider = OpenAiCompatibleTranslationProvider.ollama(client,
                             config.getTranslationOllamaBaseUrl(), model, timeout);
                 }
                 case "openai-compatible" -> {
-                    String missingSettings = missingSettings(providerId, config);
-                    if (missingSettings != null) return unavailable(logger, providerId, missingSettings, config,
-                            phraseBook, preferences);
-                    model = config.getTranslationCompatibleModel();
+                    model = runtimeStatus.model();
                     String key = environment(config.getTranslationCompatibleKeyEnv(), environmentLookup);
                     provider = new OpenAiCompatibleTranslationProvider(client,
                             URI.create(config.getTranslationCompatibleBaseUrl()),
@@ -219,8 +220,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             } else {
                 service = new TranslationService(provider, serviceConfig);
             }
-            logger.info("LunaChat translation enabled: provider=" + providerId + " (credentials "
-                    + credentialStatus(providerId, config, environmentLookup) + ")");
+            logger.info("LunaChat translation enabled: provider=" + providerId + ", model=" + model
+                    + " (credentials " + runtimeStatus.credentialStatus() + ")");
             return new PaperTranslationDispatcher(config, service,
                     new TranslationProfile(providerId, model, translationPromptVersion(providerId)),
                     phraseBook, preferences, logger);
@@ -231,14 +232,87 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
     }
 
-    private static String credentialStatus(String provider, LunaChatConfig config,
+    static TranslationRuntimeStatus translationRuntimeStatus(LunaChatConfig config) {
+        return translationRuntimeStatus(config, System::getenv);
+    }
+
+    static TranslationRuntimeStatus translationRuntimeStatus(LunaChatConfig config,
             Function<String, String> environmentLookup) {
-        if ("ollama".equals(provider)) return "not required";
-        if ("openai-compatible".equals(provider)) {
-            return environment(config.getTranslationCompatibleKeyEnv(), environmentLookup).isBlank()
+        String provider = config.getTranslationProvider();
+        if (!config.isTranslationEnabled()) {
+            return new TranslationRuntimeStatus(false, true, provider, "", "not initialized",
+                    "translation.enabled is false");
+        }
+
+        String model;
+        String keyEnvironment = null;
+        boolean credentialRequired = false;
+        switch (provider) {
+            case "deepl" -> {
+                keyEnvironment = config.getTranslationDeepLKeyEnv();
+                credentialRequired = true;
+                String key = environment(keyEnvironment, environmentLookup);
+                model = key.endsWith(":fx") ? "deepl-free" : "deepl-pro";
+            }
+            case "google", "google-cloud" -> {
+                keyEnvironment = config.getTranslationGoogleKeyEnv();
+                credentialRequired = true;
+                model = "cloud-translation-v2";
+            }
+            case "openai" -> {
+                keyEnvironment = config.getTranslationOpenAiKeyEnv();
+                credentialRequired = true;
+                model = config.getTranslationOpenAiModel();
+            }
+            case "gemini" -> {
+                keyEnvironment = config.getTranslationGeminiKeyEnv();
+                credentialRequired = true;
+                model = config.getTranslationGeminiModel();
+            }
+            case "deepseek" -> {
+                keyEnvironment = config.getTranslationDeepSeekKeyEnv();
+                credentialRequired = true;
+                model = config.getTranslationDeepSeekModel();
+            }
+            case "ollama" -> model = config.getTranslationOllamaModel();
+            case "openai-compatible" -> model = config.getTranslationCompatibleModel();
+            default -> {
+                return new TranslationRuntimeStatus(true, false, provider, "", "unknown",
+                        "unknown provider identifier");
+            }
+        }
+
+        List<String> problems = new ArrayList<>();
+        String credentialStatus;
+        if (credentialRequired) {
+            if (environment(keyEnvironment, environmentLookup).isBlank()) {
+                problems.add(missingEnvironmentVariable(keyEnvironment));
+                credentialStatus = "missing";
+            } else {
+                credentialStatus = "present (not validated)";
+            }
+        } else if ("ollama".equals(provider)) {
+            credentialStatus = "not required";
+        } else {
+            credentialStatus = environment(config.getTranslationCompatibleKeyEnv(), environmentLookup).isBlank()
                     ? "optional, not configured" : "optional, configured";
         }
-        return "configured";
+
+        if ("openai".equals(provider) && model.isBlank()) {
+            problems.add("translation.providers.openai.model is blank");
+        } else if ("deepseek".equals(provider) && model.isBlank()) {
+            problems.add("translation.providers.deepseek.model is blank");
+        }
+        if ("ollama".equals(provider) && model.isBlank()) {
+            problems.add("translation.providers.ollama.model is blank");
+        }
+        if ("openai-compatible".equals(provider)) {
+            String settingsProblem = missingSettings(provider, config);
+            if (settingsProblem != null) problems.add(settingsProblem);
+        }
+
+        return new TranslationRuntimeStatus(true, true, provider, model, credentialStatus,
+                problems.isEmpty() ? null : String.join("; ", problems));
     }
 
     private static String missingSettings(String provider, LunaChatConfig config) {
@@ -257,7 +331,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 missingSettings.add("translation.providers.openai-compatible.model");
             }
             return missingSettings.isEmpty() ? null
-                    : "required setting(s) blank: " + String.join(", ", missingSettings);
+                    : "invalid or missing setting(s): " + String.join(", ", missingSettings);
         }
         return null;
     }

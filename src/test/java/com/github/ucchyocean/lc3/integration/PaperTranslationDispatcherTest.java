@@ -194,10 +194,15 @@ public class PaperTranslationDispatcherTest {
         Files.writeString(directory.toPath().resolve("config.yml"),
                 "translation:\n  enabled: true\n  provider: gemini\n"
                         + "  providers:\n    gemini:\n      api-key-env: LC_TEST_GEMINI_KEY\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(directory, null);
+        var runtimeStatus = PaperTranslationDispatcher.translationRuntimeStatus(config, name -> null);
+        assertFalse(runtimeStatus.ready());
+        assertTrue(runtimeStatus.reason().contains("LC_TEST_GEMINI_KEY"));
+        assertTrue(runtimeStatus.toAdminMessage().contains("API翻訳リクエストは送信されません"));
         List<LogRecord> records = new java.util.concurrent.CopyOnWriteArrayList<>();
         Logger logger = translationTestLogger(records);
         try (PaperTranslationDispatcher dispatcher = PaperTranslationDispatcher.create(
-                new LunaChatConfig(directory, null), logger, PlayerTranslationPreferences.inMemory(), name -> null)) {
+                config, logger, PlayerTranslationPreferences.inMemory(), name -> null)) {
             assertNull("without a phrase book or API key, translation should be inactive", dispatcher);
             String warning = records.stream().map(LogRecord::getMessage)
                     .filter(message -> message.contains("provider gemini is unavailable"))
@@ -295,6 +300,14 @@ public class PaperTranslationDispatcherTest {
             logger.getHandlers()[0].close();
             logger.removeHandler(logger.getHandlers()[0]);
         }
+
+        LunaChatConfig config = new LunaChatConfig(directory, null);
+        var runtimeStatus = PaperTranslationDispatcher.translationRuntimeStatus(config,
+                name -> "DO_NOT_DISPLAY_THIS_SECRET");
+        assertTrue(runtimeStatus.ready());
+        assertTrue(runtimeStatus.credentialStatus().contains("optional"));
+        assertFalse(runtimeStatus.toAdminMessage().contains("DO_NOT_DISPLAY_THIS_SECRET"));
+        assertFalse(runtimeStatus.toAdminMessage().contains("http://127.0.0.1:1/v1"));
     }
 
     private static Logger translationTestLogger(List<LogRecord> records) {

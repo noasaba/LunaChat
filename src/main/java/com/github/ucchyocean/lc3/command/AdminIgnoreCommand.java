@@ -128,8 +128,10 @@ public final class AdminIgnoreCommand extends LunaChatSubCommand {
         }
         if (args[1].equalsIgnoreCase("translate")) {
             if (!sender.hasPermission(AdminTranslateCommand.PERMISSION_NODE)) return List.of();
-            if (args.length == 3) return "all".startsWith(args[2].toLowerCase(Locale.ROOT))
-                    ? List.of("all") : List.of();
+            if (args.length == 3) {
+                String prefix = args[2].toLowerCase(Locale.ROOT);
+                return List.of("all", "status").stream().filter(value -> value.startsWith(prefix)).toList();
+            }
             return args[2].equalsIgnoreCase("all")
                     && "on".startsWith(args[3].toLowerCase(Locale.ROOT)) ? List.of("on") : List.of();
         }
