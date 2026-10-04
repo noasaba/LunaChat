@@ -239,8 +239,7 @@ public final class TranslationService implements AutoCloseable {
     }
 
     private void finish(Key key, CompletableFuture<Outcome> flight, Outcome outcome) {
-        inFlight.remove(key, flight);
-        flight.complete(outcome);
+        if (flight.complete(outcome)) inFlight.remove(key, flight);
     }
 
     private CompletableFuture<TranslationResult> forRequest(CompletableFuture<Outcome> flight, String original) {

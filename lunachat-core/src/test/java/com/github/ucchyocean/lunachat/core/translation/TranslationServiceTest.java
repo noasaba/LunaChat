@@ -136,6 +136,34 @@ class TranslationServiceTest {
     }
 
     @Test
+    void completionCallbacksCannotReopenAnUncachedRequestBeforeFlightIsRemoved() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CompletableFuture<String> firstProviderResult = new CompletableFuture<>();
+        String longText = "x".repeat(200);
+        String translatedText = "訳".repeat(200);
+        TranslationService.Config noLongTextCache = new TranslationService.Config(32, 128,
+                Duration.ofMinutes(5), Duration.ofSeconds(2), 1, 8, 1, 0, 5, Duration.ofSeconds(1));
+        CompletableFuture<TranslationResult> repeatedResult = new CompletableFuture<>();
+
+        try (TranslationService service = new TranslationService(request -> {
+            if (calls.incrementAndGet() == 1) return firstProviderResult;
+            return CompletableFuture.completedFuture("duplicate-provider-call");
+        }, noLongTextCache)) {
+            CompletableFuture<TranslationResult> first = service.translate(request(longText, EN, JA));
+            first.thenAccept(ignored -> service.translate(request(longText, EN, JA))
+                    .whenComplete((result, failure) -> {
+                        if (failure != null) repeatedResult.completeExceptionally(failure);
+                        else repeatedResult.complete(result);
+                    }));
+
+            firstProviderResult.complete(translatedText);
+            assertEquals(translatedText, first.get(2, TimeUnit.SECONDS).text());
+            assertEquals(translatedText, repeatedResult.get(2, TimeUnit.SECONDS).text());
+            assertEquals(1, calls.get(), "a completion callback must still coalesce with the completed flight");
+        }
+    }
+
+    @Test
     void providerFailureAndTimeoutReturnExactOriginalText() {
         TranslationService.Config shortTimeout = new TranslationService.Config(10, Duration.ofMinutes(1),
                 Duration.ofMillis(40), 1, 4, 1, 0, 5, Duration.ofSeconds(1));
