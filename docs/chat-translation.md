@@ -16,6 +16,7 @@ in provider error diagnostics. For example, an OpenAI-compatible endpoint uses:
 ```yaml
 translation:
   enabled: true
+  allowed-languages: [en, ja] # only configured languages are translated or offered by /lc locale
   provider: openai-compatible
   cache:
     enabled: true
@@ -66,15 +67,22 @@ operation; direct REST adapters keep Velocity free of translation libraries.
 - Players can use `/lc locale <language>` to set a BCP-47 locale (for example,
   `en` or `zh-Hant`). That selection is used both as the player's outgoing
   source language and as the target language for messages delivered to them.
-  `/lc locale` shows the current choice, and `/lc locale reset` returns to the
-  current Minecraft client locale.
+  `/lc locale` shows the current choice and the configured allowed-language
+  candidates. `/lc locale reset` returns to the current Minecraft client
+  locale. Only languages in `translation.allowed-languages` are accepted or
+  sent to a provider; if a client's source/target language is not allowed,
+  translation is skipped. The defaults are English (`en`) and Japanese (`ja`).
+  Common additional BCP-47 candidates are `ko`, `zh-Hans`, `zh-Hant`, `fr`,
+  `de`, `es`, `pt-BR`, and `ru`; actual language support depends on the chosen
+  provider. Add only languages you intend to permit, since each distinct
+  source/target pair can consume provider requests.
 - `/lc translate off|on|status` controls whether that player receives automatic
   translations. It does not change the source language they announce to other
   players. Both locale and translation-enabled preferences are keyed by player
-  UUID and saved in `plugins/LunaChat/translation-preferences.yml`; they survive
-  disconnects and restarts of that Paper server. Preferences are local to each
-  Paper server and are not synchronized across backends; currently, players
-  must set the choice separately on each backend where they play.
+  UUID. In network mode they are stored by Velocity, shared by all Paper
+  backends, and survive a Velocity restart. In standalone mode they remain in
+  `plugins/LunaChat/translation-preferences.yml` and survive that Paper server's
+  restart.
 - A player may override the source language for one chat line with a supported
   locale prefix, for example `!en hello`. The prefix is removed before delivery
   and before translation, so the message is treated as English even when the
@@ -96,6 +104,10 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   reads and writes run off the server thread. A database initialization failure
   falls back to memory for that Paper session; runtime cache I/O errors are
   logged once and do not block translation delivery.
+- A successfully translated message is shown as `translated(original)`: the
+  translation remains in the normal chat color, while the parentheses and
+  original text are gray. If translation is skipped or falls back, only the
+  original text is shown.
 - Only bodies up to `translation.cache.maximum-text-length` Unicode code points
   (128 by default) are cached. Longer bodies are still translated but never
   read from or written to the cache, which avoids accumulating unlikely exact
@@ -128,8 +140,9 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   exhaustion, the message is delivered in its original language without
   waiting or retrying. The short circuit breaker also protects provider costs.
 - The four HTTP adapters use asynchronous JDK HTTP; provider SDKs are not
-  loaded on Velocity. Source-language metadata is carried in LCN wire v9,
-  including network private messages. Upgrade Paper and Velocity together.
+  loaded on Velocity. Source-language metadata was introduced in LCN wire v9
+  and remains part of the current wire protocol, including network private
+  messages. Upgrade Paper and Velocity together.
 - External/Discord messages remain untranslated unless the bridge calls
   `messages().publishExternal(request, sourceLanguage)` with the mapping's
   configured BCP-47 language (for example `ja`). The existing one-argument API

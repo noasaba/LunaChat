@@ -1,10 +1,11 @@
 package com.github.ucchyocean.lc3.command;
 
 import com.github.ucchyocean.lc3.integration.PaperIntegrationService;
+import com.github.ucchyocean.lc3.LunaChatBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMember;
 import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
+import org.bukkit.Bukkit;
 
-import java.io.IOException;
 import java.util.UUID;
 
 /** Persistent per-player switch for receiving automatic translations. */
@@ -36,8 +37,15 @@ public final class TranslateCommand extends LunaChatSubCommand {
         }
         String action = args[1].toLowerCase(java.util.Locale.ROOT);
         if (action.equals("status")) {
-            sender.sendMessage("§7受信翻訳: "
-                    + (integration.isPlayerTranslationEnabled(playerId) ? "§aON" : "§cOFF"));
+            integration.playerTranslationPreferences(playerId).whenComplete((state, failure) ->
+                    Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
+                        if (failure != null || state == null || !"OK".equals(state.status())) {
+                            sender.sendMessage("§c翻訳設定を取得できませんでした。ネットワーク同期を確認してください。");
+                            return;
+                        }
+                        sender.sendMessage("§7受信翻訳: "
+                                + (state.preferences().translationEnabled() ? "§aON" : "§cOFF"));
+                    }));
             return true;
         }
         if (!action.equals("on") && !action.equals("off")) {
@@ -45,12 +53,14 @@ public final class TranslateCommand extends LunaChatSubCommand {
             return true;
         }
         boolean enabled = action.equals("on");
-        try {
-            integration.setPlayerTranslationEnabled(playerId, enabled);
-            sender.sendMessage(enabled ? "§a受信翻訳をONにしました。" : "§e受信翻訳をOFFにしました。");
-        } catch (IOException failure) {
-            sender.sendMessage("§c翻訳設定を保存できませんでした: " + failure.getMessage());
-        }
+        integration.updatePlayerTranslationEnabled(playerId, enabled).whenComplete((state, failure) ->
+                Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
+                    if (failure != null || state == null || !"OK".equals(state.status())) {
+                        sender.sendMessage("§c翻訳設定を保存できませんでした。ネットワーク同期を確認してください。");
+                        return;
+                    }
+                    sender.sendMessage(enabled ? "§a受信翻訳をONにしました。" : "§e受信翻訳をOFFにしました。");
+                }));
         return true;
     }
 }

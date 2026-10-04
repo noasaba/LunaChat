@@ -159,8 +159,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
 
     synchronized CompletableFuture<PlayerPreferencesCodec.State> requestPlayerPreferences(UUID owner) {
         if (authorityPreferencesLoaded.contains(owner)) {
-            return CompletableFuture.completedFuture(new PlayerPreferencesCodec.State("OK",
-                    new PlayerPreferencesCodec.Preferences(owner, integration.playerIgnoredPlayers(owner))));
+            return CompletableFuture.completedFuture(integration.cachedPlayerPreferences(owner));
         }
         CompletableFuture<PlayerPreferencesCodec.State> existing = preferenceLoads.get(owner);
         if (existing != null) return existing;
@@ -173,7 +172,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 if (preferenceLoads.remove(owner, completion)) {
                     queuedPreferenceLoads.remove(owner);
                     completion.complete(new PlayerPreferencesCodec.State("TIMEOUT",
-                            new PlayerPreferencesCodec.Preferences(owner, integration.playerIgnoredPlayers(owner))));
+                            integration.cachedPlayerPreferences(owner).preferences()));
                 }
             }
         }, 300L);
@@ -181,24 +180,45 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     }
 
     CompletableFuture<PlayerPreferencesCodec.State> updatePlayerIgnore(UUID owner, UUID target, boolean ignored) {
+        return updatePlayerPreference(owner, new PlayerPreferencesCodec.Mutation(owner, target, ignored));
+    }
+
+    CompletableFuture<PlayerPreferencesCodec.State> updateAdminPlayerIgnore(UUID owner, UUID target, boolean ignored) {
+        return updatePlayerPreference(owner, PlayerPreferencesCodec.Mutation.adminIgnore(owner, target, ignored));
+    }
+
+    CompletableFuture<PlayerPreferencesCodec.State> updatePlayerTranslation(UUID owner,
+            PlayerPreferencesCodec.Mutation mutation) {
+        return updatePlayerPreference(owner, mutation);
+    }
+
+    private CompletableFuture<PlayerPreferencesCodec.State> updatePlayerPreference(UUID owner,
+            PlayerPreferencesCodec.Mutation mutation) {
+        if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE) {
+            return sendPreferenceMutation(owner, mutation);
+        }
         return requestPlayerPreferences(owner).thenCompose(current -> {
             if (!"OK".equals(current.status())) return CompletableFuture.completedFuture(current);
-            if (!isReady()) return CompletableFuture.completedFuture(new PlayerPreferencesCodec.State("UNAVAILABLE",
-                    new PlayerPreferencesCodec.Preferences(owner, current.preferences().ignoredPlayers())));
-            CompletableFuture<PlayerPreferencesCodec.State> completion = new CompletableFuture<>();
-            Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
-            if (carrier == null || preferenceRequests.size() >= 256) {
-                completion.complete(new PlayerPreferencesCodec.State("UNAVAILABLE",
-                        new PlayerPreferencesCodec.Preferences(owner, current.preferences().ignoredPlayers())));
-                return completion;
-            }
-            UUID requestId = UUID.randomUUID();
-            preferenceRequests.put(requestId, new PendingPreference(owner, Instant.now().plusSeconds(15), completion));
-            send(carrier, FrameType.PLAYER_PREFERENCES_SET, requestId,
-                    playerPreferences.encodeMutation(new PlayerPreferencesCodec.Mutation(owner, target, ignored)),
-                    Instant.now().plusSeconds(15));
-            return completion;
+            return sendPreferenceMutation(owner, mutation);
         });
+    }
+
+    private CompletableFuture<PlayerPreferencesCodec.State> sendPreferenceMutation(UUID owner,
+            PlayerPreferencesCodec.Mutation mutation) {
+        if (!isReady()) return CompletableFuture.completedFuture(new PlayerPreferencesCodec.State("UNAVAILABLE",
+                integration.cachedPlayerPreferences(owner).preferences()));
+        CompletableFuture<PlayerPreferencesCodec.State> completion = new CompletableFuture<>();
+        Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
+        if (carrier == null || preferenceRequests.size() >= 256) {
+            completion.complete(new PlayerPreferencesCodec.State("UNAVAILABLE",
+                    integration.cachedPlayerPreferences(owner).preferences()));
+            return completion;
+        }
+        UUID requestId = UUID.randomUUID();
+        preferenceRequests.put(requestId, new PendingPreference(owner, Instant.now().plusSeconds(15), completion));
+        send(carrier, FrameType.PLAYER_PREFERENCES_SET, requestId,
+                playerPreferences.encodeMutation(mutation), Instant.now().plusSeconds(15));
+        return completion;
     }
 
     UUID networkPlayerId(String name) {
@@ -240,7 +260,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             preferenceLoads.remove(pending.owner(), pending.completion());
             queuedPreferenceLoads.remove(pending.owner());
             pending.completion().complete(new PlayerPreferencesCodec.State("TIMEOUT",
-                    new PlayerPreferencesCodec.Preferences(pending.owner(), integration.playerIgnoredPlayers(pending.owner()))));
+                    integration.cachedPlayerPreferences(pending.owner()).preferences()));
         });
         creates.values().removeIf(pending -> {
             if (pending.expires.isAfter(Instant.now())) return false;
@@ -382,30 +402,29 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             } else if (frame.type() == FrameType.PLAYER_PREFERENCES_STATE && frame.logicalMessageId() != null) {
                 PlayerPreferencesCodec.State state = playerPreferences.decodeState(frame.payload());
                 PendingPreference pending = preferenceRequests.remove(frame.logicalMessageId());
-                if (pending != null) {
-                    if (!pending.owner().equals(state.preferences().owner())) {
-                        throw new FrameAuthenticationException("player preference owner mismatch");
-                    }
-                    Bukkit.getScheduler().runTask(plugin, () -> {
-                        PlayerPreferencesCodec.State applied = state;
-                        if ("OK".equals(state.status())) {
-                            try {
-                                integration.replacePlayerIgnorePreferences(state.preferences().owner(),
-                                        state.preferences().ignoredPlayers());
-                                authorityPreferencesLoaded.add(state.preferences().owner());
-                            } catch (java.io.IOException failure) {
-                                plugin.getLogger().warning("Could not cache LunaChat player preferences: "
-                                        + failure.getClass().getSimpleName());
-                                applied = new PlayerPreferencesCodec.State("UNAVAILABLE",
-                                        new PlayerPreferencesCodec.Preferences(state.preferences().owner(), java.util.Set.of()));
-                            }
+                if (pending != null && !pending.owner().equals(state.preferences().owner())) {
+                    throw new FrameAuthenticationException("player preference owner mismatch");
+                }
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    PlayerPreferencesCodec.State applied = state;
+                    if ("OK".equals(state.status())) {
+                        try {
+                            integration.replacePlayerPreferences(state.preferences());
+                            authorityPreferencesLoaded.add(state.preferences().owner());
+                        } catch (java.io.IOException failure) {
+                            plugin.getLogger().warning("Could not apply LunaChat player preferences: "
+                                    + failure.getClass().getSimpleName());
+                            applied = new PlayerPreferencesCodec.State("UNAVAILABLE",
+                                    integration.cachedPlayerPreferences(state.preferences().owner()).preferences());
                         }
+                    }
+                    if (pending != null) {
                         if (preferenceLoads.get(pending.owner()) == pending.completion()) {
                             preferenceLoads.remove(pending.owner());
                         }
                         pending.completion().complete(applied);
-                    });
-                }
+                    }
+                });
             } else if (frame.type() == FrameType.PRIVATE_DELIVERY && frame.logicalMessageId() != null && isReady()) {
                 PrivateMessageCodec.Delivery delivery = privateMessages.decodeDelivery(frame.payload());
                 UUID requestId = frame.logicalMessageId();
@@ -553,7 +572,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
 
     synchronized void invalidatePlayerPreferences() {
         authorityPreferencesLoaded.clear();
-        Bukkit.getOnlinePlayers().forEach(player -> integration.markPlayerIgnorePreferencesUnloaded(player.getUniqueId()));
+        Bukkit.getOnlinePlayers().forEach(player -> integration.markPlayerPreferencesUnloaded(player.getUniqueId()));
         Bukkit.getOnlinePlayers().forEach(player -> loadPlayerPreferences(player.getUniqueId()));
     }
 

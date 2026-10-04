@@ -15,6 +15,7 @@ import com.github.ucchyocean.lc3.japanize.JapanizeType;
 import com.github.ucchyocean.lc3.util.EventPriority;
 import com.github.ucchyocean.lc3.util.Utility;
 import com.github.ucchyocean.lc3.util.YamlConfig;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 
 /**
  * LunaChatのコンフィグクラス
@@ -83,6 +84,7 @@ public class LunaChatConfig {
 
     /** Optional player-locale chat translation settings. */
     private boolean translationEnabled;
+    private List<LanguageTag> translationAllowedLanguages;
     private String translationProvider;
     private int translationTimeoutMillis;
     private int translationMaximumMessageLength;
@@ -274,6 +276,15 @@ public class LunaChatConfig {
         integrationSharedSecret = config.getString("integration.sharedSecret", "").trim();
 
         translationEnabled = config.getBoolean("translation.enabled", false);
+        List<String> configuredLanguages = config.getStringList("translation.allowed-languages");
+        if (configuredLanguages == null && !config.contains("translation.allowed-languages")) {
+            configuredLanguages = List.of("en", "ja");
+        }
+        translationAllowedLanguages = configuredLanguages == null ? List.of() : configuredLanguages.stream()
+                .map(LanguageTag::parse)
+                .flatMap(java.util.Optional::stream)
+                .distinct()
+                .toList();
         translationProvider = config.getString("translation.provider", "openai-compatible").trim().toLowerCase();
         translationTimeoutMillis = bounded(config.getInt("translation.timeout-millis", 2000), 100, 30000);
         translationMaximumMessageLength = bounded(config.getInt("translation.maximum-message-length", 512), 1, 4096);
@@ -564,6 +575,7 @@ public class LunaChatConfig {
     }
 
     public boolean isTranslationEnabled() { return translationEnabled; }
+    public List<LanguageTag> getTranslationAllowedLanguages() { return translationAllowedLanguages; }
     public String getTranslationProvider() { return translationProvider; }
     public int getTranslationTimeoutMillis() { return translationTimeoutMillis; }
     public int getTranslationMaximumMessageLength() { return translationMaximumMessageLength; }

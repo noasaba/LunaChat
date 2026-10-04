@@ -55,7 +55,7 @@ public class AuthorityDeliveryTest {
                 @Override public void sendMessage(BaseComponent... message) {
                     String text = BaseComponent.toLegacyText(message);
                     received.add(text);
-                    if (text.contains("こんにちは(hello)")) translationDelivered.countDown();
+                    if (text.contains("こんにちは§7(hello)")) translationDelivered.countDown();
                 }
             };
             Player player = proxy(Player.class, (method, args) -> switch (method.getName()) {
@@ -67,7 +67,7 @@ public class AuthorityDeliveryTest {
                 case "sendMessage" -> {
                     String text = String.valueOf(args[0]);
                     received.add(text);
-                    if (text.contains("こんにちは(hello)")) translationDelivered.countDown();
+                    if (text.contains("こんにちは§7(hello)")) translationDelivered.countDown();
                     yield null;
                 }
                 default -> defaultValue(method.getReturnType());
@@ -141,7 +141,7 @@ public class AuthorityDeliveryTest {
             assertTrue("translated content should reach the Paper recipient", translationDelivered.await(2, TimeUnit.SECONDS));
             assertEquals("en", translatedRequest.get().sourceLanguage().value());
             assertEquals("ja", translatedRequest.get().targetLanguage().value());
-            assertTrue(received.stream().anyMatch(text -> text.contains("こんにちは(hello)")));
+            assertTrue(received.stream().anyMatch(text -> text.contains("こんにちは§7(hello)")));
             assertEquals(2, received.size());
             first.applyAuthoritySnapshot(snapshot);
             local.clear(); // The player moved away; this backend now has no local recipient.

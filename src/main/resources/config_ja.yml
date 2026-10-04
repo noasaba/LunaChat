@@ -129,6 +129,20 @@ integration:
 # APIキーは指定した環境変数から読み込み、ログには出力しません。
 translation:
   enabled: false
+  # 翻訳元・翻訳先を許可言語に限定して、Providerの利用量を制御します。
+  # BCP-47形式。実際の対応状況はProviderによります。初期状態は英語・日本語です。
+  allowed-languages:
+    - en
+    - ja
+    # 許可する言語だけコメントを外してください:
+    # - ko       # 韓国語
+    # - zh-Hans  # 中国語（簡体字）
+    # - zh-Hant  # 中国語（繁体字）
+    # - fr       # フランス語
+    # - de       # ドイツ語
+    # - es       # スペイン語
+    # - pt-BR    # ポルトガル語（ブラジル）
+    # - ru       # ロシア語
   provider: openai-compatible # deepl, google, openai, gemini, deepseek, ollama, openai-compatible
   timeout-millis: 2000
   maximum-message-length: 512

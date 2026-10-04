@@ -61,6 +61,8 @@ public class LunaChatCommand {
         commands.add(translationCommand);
         LocaleCommand localeCommand = new LocaleCommand();
         commands.add(localeCommand);
+        AdminIgnoreCommand adminIgnoreCommand = new AdminIgnoreCommand();
+        commands.add(adminIgnoreCommand);
         TranslateCommand translateCommand = new TranslateCommand();
         commands.add(translateCommand);
         commands.add(new SetCommand());
@@ -76,6 +78,7 @@ public class LunaChatCommand {
         commonCommands.add(unignoreCommand);
         commonCommands.add(translationCommand);
         commonCommands.add(localeCommand);
+        commonCommands.add(adminIgnoreCommand);
         commonCommands.add(translateCommand);
         commonCommands.add(new ReloadCommand());
     }
@@ -155,6 +158,9 @@ public class LunaChatCommand {
      * @return 補完候補
      */
     public List<String> onTabComplete(ChannelMember sender, String label, String[] args) {
+        if (args.length >= 2 && args[0].equalsIgnoreCase("admin")) {
+            return AdminIgnoreCommand.tabComplete(sender, args);
+        }
         if ( args.length == 1 ) {
             // コマンド名で補完する
             String arg = args[0].toLowerCase();
@@ -239,6 +245,11 @@ public class LunaChatCommand {
             ArrayList<String> items = new ArrayList<String>();
             for (String value : List.of("reset", "auto")) {
                 if (value.startsWith(args[1].toLowerCase())) items.add(value);
+            }
+            for (var language : LunaChat.getPlugin().getLunaChatConfig().getTranslationAllowedLanguages()) {
+                if (language.value().toLowerCase().startsWith(args[1].toLowerCase())) {
+                    items.add(language.value());
+                }
             }
             return items;
 

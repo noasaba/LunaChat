@@ -36,6 +36,8 @@ commands:
            /<command> ignore (player) - hide that player's chat from you.
            /<command> ignore list - display players whose chat you hide.
            /<command> unignore (player) - show that player's chat again.
+           /<command> admin ignore (player1) (player2) - hide player2's chat from player1.
+           /<command> admin unignore (player1) (player2) - show player2's chat to player1 again.
            /<command> info [channel] - display the information of the channel.
            /<command> log [channel] [key=value...] - display the logs of the channel.
            /<command> create (channel) - create the channel.
@@ -262,6 +264,9 @@ permissions:
   lunachat-admin.reload:
     description: reload command permission
     default: op
+  lunachat-admin.ignore:
+    description: manage another player's persistent chat ignore list
+    default: op
   lunachat-admin.japanize-other:
     description: japanize other command permission
     default: op
@@ -280,6 +285,7 @@ permissions:
       lunachat-admin.translation: true
       lunachat-admin.set: true
       lunachat-admin.reload: true
+      lunachat-admin.ignore: true
       lunachat-admin.japanize-other: true
       lunachat-admin.force-invite: true
       lunachat-admin: true

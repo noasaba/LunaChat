@@ -1,6 +1,7 @@
 package com.github.ucchyocean.lc3.integration;
 
 import com.github.ucchyocean.lc3.LunaChatConfig;
+import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook;
 import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
@@ -14,6 +15,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.Test;
 import org.junit.Rule;
 import org.junit.rules.TemporaryFolder;
+import net.md_5.bungee.api.ChatColor;
+import net.md_5.bungee.api.chat.BaseComponent;
 
 import java.nio.file.Files;
 import java.net.InetSocketAddress;
@@ -204,7 +207,7 @@ public class PaperTranslationDispatcherTest {
                         TranslationPhraseBook.empty())) {
             TranslationResult result = dispatcher.translate("hello", LanguageTag.of("en"), LanguageTag.of("ja"))
                     .join();
-            assertEquals("こんにちは(hello)", PaperTranslationDispatcher.translatedDisplay(result, "hello"));
+            assertEquals("こんにちは§7(hello)§r", PaperTranslationDispatcher.translatedDisplay(result, "hello"));
         } finally {
             mock.stop(0);
         }
@@ -222,12 +225,27 @@ public class PaperTranslationDispatcherTest {
 
     @Test
     public void appendsOriginalOnlyWhenTranslationSucceeded() {
-        assertEquals("こんにちは(hello)", PaperTranslationDispatcher.translatedDisplay(
+        assertEquals("こんにちは§7(hello)§r", PaperTranslationDispatcher.translatedDisplay(
                 TranslationResult.translated("こんにちは"), "hello"));
         assertEquals("hello", PaperTranslationDispatcher.translatedDisplay(
                 TranslationResult.original("hello", TranslationResult.Status.FALLBACK_RATE_LIMITED), "hello"));
         assertEquals("hello", PaperTranslationDispatcher.translatedDisplay(
                 TranslationResult.translated("hello"), "hello"));
+    }
+
+    @Test
+    public void clickableChatRendersOnlyOriginalAndParenthesesInGray() {
+        ClickableFormat format = ClickableFormat.makeFormat("%msg", null);
+        format.replace("%msg", PaperTranslationDispatcher.translatedDisplay(
+                TranslationResult.translated("こんにちは"), "hello"));
+
+        BaseComponent[] components = format.makeTextComponent();
+
+        assertEquals("§fこんにちは§7(hello)§f", BaseComponent.toLegacyText(components));
+        assertTrue(List.of(components).stream().anyMatch(component ->
+                "こんにちは".equals(component.toPlainText()) && ChatColor.WHITE.equals(component.getColor())));
+        assertTrue(List.of(components).stream().anyMatch(component ->
+                "(hello)".equals(component.toPlainText()) && ChatColor.GRAY.equals(component.getColor())));
     }
 
     @Test
@@ -241,5 +259,46 @@ public class PaperTranslationDispatcherTest {
         assertEquals(LanguageTag.of("zh-Hant"), PaperTranslationDispatcher.sourceLanguage("zh-Hant"));
         assertTrue(PaperTranslationDispatcher.sameLanguage(LanguageTag.of("fr-FR"), LanguageTag.of("fr-CA")));
         assertFalse(PaperTranslationDispatcher.sameLanguage(LanguageTag.of("zh-Hans"), LanguageTag.of("zh-Hant")));
+    }
+
+    @Test
+    public void allowedLanguageListDefaultsToEnglishAndJapaneseAndBlocksOtherApiTargets() throws Exception {
+        Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
+                "translation:\n  maximum-message-length: 512\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
+        assertEquals(List.of(LanguageTag.of("en"), LanguageTag.of("ja")), config.getTranslationAllowedLanguages());
+
+        AtomicInteger providerCalls = new AtomicInteger();
+        try (TranslationService service = new TranslationService(request -> {
+            providerCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("translated");
+        });
+                PaperTranslationDispatcher dispatcher = new PaperTranslationDispatcher(config, service,
+                        new TranslationProfile("test", "model", "test"), TranslationPhraseBook.empty())) {
+            TranslationResult disallowed = dispatcher.translate("hello", LanguageTag.of("en"),
+                    LanguageTag.of("ko")).join();
+            assertEquals("hello", disallowed.text());
+            assertEquals(TranslationResult.Status.FALLBACK_CLOSED, disallowed.status());
+            assertNull(PaperTranslationDispatcher.selectedLanguage(java.util.Optional.empty(), "ko_kr",
+                    config.getTranslationAllowedLanguages()));
+            assertNull(PaperTranslationDispatcher.selectedLanguage(java.util.Optional.of(LanguageTag.of("fr")),
+                    "ja_jp", config.getTranslationAllowedLanguages()));
+            assertEquals(LanguageTag.of("ja"), PaperTranslationDispatcher.selectedLanguage(
+                    java.util.Optional.empty(), "ja_jp", config.getTranslationAllowedLanguages()));
+        }
+        assertEquals("blocked language pairs must never reach the provider", 0, providerCalls.get());
+    }
+
+    @Test
+    public void configuredLanguageCandidatesAreParsedAndRestrictTranslationPairs() throws Exception {
+        Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
+                "translation:\n  allowed-languages: [en, ja, zh-Hans, fr]\nngword: []\n");
+        LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
+        assertEquals(List.of(LanguageTag.of("en"), LanguageTag.of("ja"), LanguageTag.of("zh-Hans"),
+                LanguageTag.of("fr")),
+                config.getTranslationAllowedLanguages());
+        assertEquals("A region-specific client locale should collapse to its permitted base language",
+                LanguageTag.of("fr"), PaperTranslationDispatcher.selectedLanguage(
+                        java.util.Optional.empty(), "fr_fr", config.getTranslationAllowedLanguages()));
     }
 }

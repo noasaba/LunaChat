@@ -49,4 +49,23 @@ public class PlayerTranslationPreferencesTest {
         assertEquals("en", PlayerTranslationPreferences.languageOrClient(
                 Optional.of(LanguageTag.of("en")), "ja_jp"));
     }
+
+    @Test
+    public void networkCacheFailsClosedUntilAuthorityStateArrivesAndDoesNotWriteLocalData() throws Exception {
+        File shouldNotExist = new File(temporary.getRoot(), "network-cache.yml");
+        UUID player = UUID.randomUUID();
+        PlayerTranslationPreferences preferences = PlayerTranslationPreferences.networkCache();
+        assertFalse(preferences.isTranslationEnabled(player));
+        assertFalse(preferences.isLoaded(player));
+
+        preferences.replaceNetwork(player, LanguageTag.of("ja"), false);
+        assertTrue(preferences.isLoaded(player));
+        assertEquals(Optional.of(LanguageTag.of("ja")), preferences.get(player));
+        assertFalse(preferences.isTranslationEnabled(player));
+        assertFalse(shouldNotExist.exists());
+
+        preferences.markUnloaded(player);
+        assertFalse(preferences.isLoaded(player));
+        assertFalse(preferences.isTranslationEnabled(UUID.randomUUID()));
+    }
 }

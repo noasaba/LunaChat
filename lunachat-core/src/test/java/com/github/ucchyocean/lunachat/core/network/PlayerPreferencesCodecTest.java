@@ -17,8 +17,15 @@ class PlayerPreferencesCodecTest {
         assertEquals(owner, codec.decodeRequest(codec.encodeRequest(owner)));
         assertEquals(new PlayerPreferencesCodec.Mutation(owner, target, true),
                 codec.decodeMutation(codec.encodeMutation(new PlayerPreferencesCodec.Mutation(owner, target, true))));
+        var adminMutation = PlayerPreferencesCodec.Mutation.adminIgnore(owner, target, true);
+        assertEquals(adminMutation, codec.decodeMutation(codec.encodeMutation(adminMutation)));
+        var clearLanguage = PlayerPreferencesCodec.Mutation.translationLanguage(owner, null);
+        assertEquals(clearLanguage, codec.decodeMutation(codec.encodeMutation(clearLanguage)));
+        var disableTranslation = PlayerPreferencesCodec.Mutation.translationEnabled(owner, false);
+        assertEquals(disableTranslation, codec.decodeMutation(codec.encodeMutation(disableTranslation)));
         var state = new PlayerPreferencesCodec.State("OK",
-                new PlayerPreferencesCodec.Preferences(owner, Set.of(target)));
+                new PlayerPreferencesCodec.Preferences(owner, Set.of(target), Set.of(UUID.randomUUID()),
+                        "zh-Hans", false));
         assertEquals(state, codec.decodeState(codec.encodeState(state)));
     }
 

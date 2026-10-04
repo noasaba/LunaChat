@@ -343,25 +343,29 @@ final class VelocityNetworkAuthority implements AutoCloseable {
 
     private void handlePlayerPreferences(String sourceNode, SecureFrame frame) throws IOException {
         UUID owner;
-        Set<UUID> ignored;
         String status;
+        PlayerPreferencesCodec.Preferences value;
         if (frame.type() == FrameType.PLAYER_PREFERENCES_GET) {
             owner = playerPreferences.decodeRequest(frame.payload());
-            ignored = playerPreferenceStore.ignoredPlayers(owner);
+            value = playerPreferenceStore.get(owner);
             status = isCatalogSynchronized(sourceNode) && playerIsOnSource(owner, sourceNode) ? "OK"
                     : isCatalogSynchronized(sourceNode) ? "REJECTED" : "UNAVAILABLE";
         } else {
             PlayerPreferencesCodec.Mutation mutation = playerPreferences.decodeMutation(frame.payload());
             owner = mutation.owner();
-            ignored = playerPreferenceStore.ignoredPlayers(owner);
+            value = playerPreferenceStore.get(owner);
             if (!isCatalogSynchronized(sourceNode)) {
                 status = "UNAVAILABLE";
-            } else if (!playerIsOnSource(owner, sourceNode)) {
+            } else if (mutation.kind() != PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE
+                    && !playerIsOnSource(owner, sourceNode)) {
                 status = "REJECTED";
             } else {
                 try {
-                    ignored = playerPreferenceStore.update(owner, mutation.target(), mutation.ignored());
+                    value = playerPreferenceStore.update(mutation);
                     status = "OK";
+                    if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE) {
+                        pushPlayerPreferencesToOwner(sourceNode, owner, value);
+                    }
                 } catch (IOException unavailable) {
                     logger.error("LunaChat player preferences could not be persisted; existing state retained", unavailable);
                     status = "UNAVAILABLE";
@@ -369,9 +373,23 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             }
         }
         PlayerPreferencesCodec.State response = new PlayerPreferencesCodec.State(status,
-                new PlayerPreferencesCodec.Preferences(owner, ignored));
+                value);
         sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
                 frame.logicalMessageId(), playerPreferences.encodeState(response), Instant.now().plusSeconds(15));
+    }
+
+    /** Admin-owned ignore updates may target an offline player or a player on another Paper backend. */
+    private void pushPlayerPreferencesToOwner(String sourceNode, UUID owner,
+            PlayerPreferencesCodec.Preferences value) {
+        var player = proxy.getPlayer(owner).orElse(null);
+        String node = player == null ? null : player.getCurrentServer()
+                .map(server -> server.getServerInfo().getName()).orElse(null);
+        if (node == null || node.equals(sourceNode) || !isCatalogSynchronized(node)) return;
+        Session session = sessions.get(node);
+        if (session == null) return;
+        PlayerPreferencesCodec.State pushed = new PlayerPreferencesCodec.State("OK", value);
+        sendNow(node, session.id(), session.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                UUID.randomUUID(), playerPreferences.encodeState(pushed), Instant.now().plusSeconds(15));
     }
 
     private boolean playerIsOnSource(UUID owner, String sourceNode) {

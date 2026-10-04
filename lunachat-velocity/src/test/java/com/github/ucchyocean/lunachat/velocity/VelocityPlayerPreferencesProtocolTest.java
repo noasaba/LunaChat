@@ -39,7 +39,7 @@ class VelocityPlayerPreferencesProtocolTest {
                     case "getCurrentServer" -> Optional.of(connection);
                     default -> defaultValue(method.getReturnType());
                 });
-        MinecraftChannelIdentifier channel = MinecraftChannelIdentifier.create("lunachat", "network_v10");
+        MinecraftChannelIdentifier channel = MinecraftChannelIdentifier.create("lunachat", "network_v11");
         SecureFrameCodec secure = new SecureFrameCodec(NetworkProtocol.VERSION, new byte[32],
                 new ReplayWindow(128), Clock.systemUTC());
         List<SecureFrame> sent = new ArrayList<>();
@@ -72,6 +72,8 @@ class VelocityPlayerPreferencesProtocolTest {
             PlayerPreferencesCodec.State loaded = response(sent, codec, getId);
             assertEquals("OK", loaded.status());
             assertTrue(loaded.preferences().ignoredPlayers().isEmpty());
+            assertTrue(loaded.preferences().adminIgnoredPlayers().isEmpty());
+            assertTrue(loaded.preferences().translationEnabled());
 
             UUID setId = UUID.randomUUID();
             send(authority, secure, channel, info, session, 4, FrameType.PLAYER_PREFERENCES_SET,
@@ -83,7 +85,33 @@ class VelocityPlayerPreferencesProtocolTest {
             send(authority, secure, channel, info, session, 5, FrameType.PLAYER_PREFERENCES_SET,
                     rejectedId, codec.encodeMutation(new PlayerPreferencesCodec.Mutation(owner, target, false)));
             assertEquals("REJECTED", response(sent, codec, rejectedId).status());
-            assertEquals(Set.of(target), new AuthorityPlayerPreferencesStore(directory).ignoredPlayers(owner));
+            UUID adminId = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 6, FrameType.PLAYER_PREFERENCES_SET,
+                    adminId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminIgnore(owner, target, true)));
+            var adminState = response(sent, codec, adminId);
+            assertEquals("OK", adminState.status());
+            assertEquals(Set.of(target), adminState.preferences().adminIgnoredPlayers());
+
+            currentServer.set("backend-a");
+            UUID languageId = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 7, FrameType.PLAYER_PREFERENCES_SET,
+                    languageId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.translationLanguage(owner, "en")));
+            assertEquals("en", response(sent, codec, languageId).preferences().translationLanguage());
+            UUID disableId = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 8, FrameType.PLAYER_PREFERENCES_SET,
+                    disableId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.translationEnabled(owner, false)));
+            assertFalse(response(sent, codec, disableId).preferences().translationEnabled());
+
+            UUID resetId = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 9, FrameType.PLAYER_PREFERENCES_SET,
+                    resetId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.translationLanguage(owner, null)));
+            assertNull(response(sent, codec, resetId).preferences().translationLanguage());
+
+            var stored = new AuthorityPlayerPreferencesStore(directory).get(owner);
+            assertEquals(Set.of(target), stored.ignoredPlayers());
+            assertEquals(Set.of(target), stored.adminIgnoredPlayers());
+            assertNull(stored.translationLanguage());
+            assertFalse(stored.translationEnabled());
         }
     }
 

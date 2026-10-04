@@ -84,17 +84,36 @@ public final class IgnoreCommand extends LunaChatSubCommand {
             sender.sendMessage(ignoring ? "§eそのプレイヤーはすでに非表示です。" : "§eそのプレイヤーは非表示になっていません。");
             return true;
         }
+        if (!ignoring) {
+            integration.playerIgnorePreferences(owner).whenComplete((state, failure) ->
+                    Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
+                        if (failure != null || state == null || !"OK".equals(state.status())) {
+                            sender.sendMessage("§c設定を確認できませんでした。ネットワーク接続を確認してください。");
+                            return;
+                        }
+                        if (state.preferences().adminIgnoredPlayers().contains(target)) {
+                            sender.sendMessage("§cこのプレイヤーは管理者によって非表示に設定されています。通常のunignoreでは解除できません。");
+                            return;
+                        }
+                        updatePreference(integration, sender, owner, target, false, args[1]);
+                    }));
+        } else {
+            updatePreference(integration, sender, owner, target, true, args[1]);
+        }
+        return true;
+    }
+
+    private static void updatePreference(PaperIntegrationService integration, ChannelMember sender,
+            UUID owner, UUID target, boolean ignoring, String targetName) {
         integration.updatePlayerIgnore(owner, target, ignoring).whenComplete((state, failure) ->
                 Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
                     if (failure != null || state == null || !"OK".equals(state.status())) {
                         sender.sendMessage("§c設定を保存できませんでした。ネットワーク接続を確認して再試行してください。");
                         return;
                     }
-                    String name = args[1];
                     sender.sendMessage(ignoring
-                            ? "§a" + name + " のチャットをあなたに表示しないようにしました。"
-                            : "§a" + name + " のチャットを再び表示します。");
+                            ? "§a" + targetName + " のチャットをあなたに表示しないようにしました。"
+                            : "§a" + targetName + " のチャットを再び表示します。");
                 }));
-        return true;
     }
 }

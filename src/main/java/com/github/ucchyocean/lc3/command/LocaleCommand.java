@@ -1,11 +1,12 @@
 package com.github.ucchyocean.lc3.command;
 
 import com.github.ucchyocean.lc3.integration.PaperIntegrationService;
+import com.github.ucchyocean.lc3.LunaChatBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMember;
 import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import org.bukkit.Bukkit;
 
-import java.io.IOException;
 import java.util.UUID;
 
 /** Lets each player override the translation target language or return to client auto-detection. */
@@ -33,12 +34,25 @@ public final class LocaleCommand extends LunaChatSubCommand {
             return true;
         }
         if (args.length == 1) {
-            LanguageTag selected = integration.playerTranslationLanguage(playerId).orElse(null);
-            if (selected != null) {
-                sender.sendMessage("§7発言/受信翻訳言語: §f" + selected.value() + " §7(個人設定)");
-            } else {
-                sender.sendMessage("§7発言/受信翻訳言語: §fMinecraftクライアント設定 §7(" + bukkit.getPlayer().getLocale() + ")");
-            }
+            String clientLocale = bukkit.getPlayer().getLocale();
+            integration.playerTranslationPreferences(playerId).whenComplete((state, failure) ->
+                    Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
+                        if (failure != null || state == null || !"OK".equals(state.status())) {
+                            sender.sendMessage("§c翻訳設定を取得できませんでした。ネットワーク同期を確認してください。");
+                            return;
+                        }
+                        LanguageTag selected = LanguageTag.parse(state.preferences().translationLanguage()).orElse(null);
+                        if (selected != null) {
+                            sender.sendMessage("§7発言/受信翻訳言語: §f" + selected.value() + " §7(個人設定)");
+                        } else {
+                            sender.sendMessage("§7発言/受信翻訳言語: §fMinecraftクライアント設定 §7("
+                                    + clientLocale + ")");
+                        }
+                        sender.sendMessage("§7選択できる言語: §f" + availableLanguages(integration));
+                        sender.sendMessage("§7許可された言語以外は自動翻訳されません。");
+                        sender.sendMessage("§7設定: §f/" + label
+                                + " locale <language> §7| §f/" + label + " locale reset");
+                    }));
             return true;
         }
         if (args.length != 2) {
@@ -46,28 +60,40 @@ public final class LocaleCommand extends LunaChatSubCommand {
             return true;
         }
         if (args[1].equalsIgnoreCase("reset") || args[1].equalsIgnoreCase("auto")) {
-            try {
-                boolean reset = integration.resetPlayerTranslationLanguage(playerId);
-                sender.sendMessage(reset
-                        ? "§a翻訳先言語をMinecraftクライアント設定に戻しました。"
-                        : "§e翻訳先言語はすでにMinecraftクライアント設定です。");
-            } catch (IOException failure) {
-                sender.sendMessage("§c翻訳先言語を保存できませんでした: " + failure.getMessage());
-            }
+            integration.resetPlayerTranslationLanguageAsync(playerId).whenComplete((state, failure) ->
+                    Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
+                        if (failure != null || state == null || !"OK".equals(state.status())) {
+                            sender.sendMessage("§c翻訳先言語を保存できませんでした。ネットワーク同期を確認してください。");
+                            return;
+                        }
+                        sender.sendMessage("§a翻訳先言語をMinecraftクライアント設定に戻しました。");
+                    }));
             return true;
         }
 
         LanguageTag language = LanguageTag.parse(args[1]).orElse(null);
         if (language == null) {
-            sender.sendMessage("§c言語コードはBCP-47形式で指定してください (例: en, ja, zh-Hant)。");
+            sender.sendMessage("§c言語コードはBCP-47形式で指定してください (例: en, ja, zh-Hans)。");
             return true;
         }
-        try {
-            integration.setPlayerTranslationLanguage(playerId, language);
-            sender.sendMessage("§a翻訳先言語を " + language.value() + " に設定しました。");
-        } catch (IOException failure) {
-            sender.sendMessage("§c翻訳先言語を保存できませんでした: " + failure.getMessage());
+        if (!integration.translationAllowedLanguages().contains(language)) {
+            sender.sendMessage("§cその言語は許可されていません。選択可能: §f" + availableLanguages(integration));
+            return true;
         }
+        integration.updatePlayerTranslationLanguage(playerId, language).whenComplete((state, failure) ->
+                Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
+                    if (failure != null || state == null || !"OK".equals(state.status())) {
+                        sender.sendMessage("§c翻訳先言語を保存できませんでした。ネットワーク同期を確認してください。");
+                        return;
+                    }
+                    sender.sendMessage("§a翻訳先言語を " + language.value() + " に設定しました。");
+                }));
         return true;
+    }
+
+    private static String availableLanguages(PaperIntegrationService integration) {
+        return integration.translationAllowedLanguages().stream()
+                .map(LanguageTag::value)
+                .collect(java.util.stream.Collectors.joining(", "));
     }
 }

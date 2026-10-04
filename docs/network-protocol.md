@@ -1,7 +1,7 @@
 # LCN2 network protocol
 
 LCN2 is an internal LunaChat protocol, independent of LunaBridge.
-Wire version 10 runs on `lunachat:network_v10` and has separate logical and secure
+Wire version 11 runs on `lunachat:network_v11` and has separate logical and secure
 frame identities.
 
 Each secure frame authenticates protocol, session UUID, startup epoch,
@@ -28,11 +28,16 @@ that locale unchanged; it performs no translation or provider work. `PRIVATE_REQ
 and `PRIVATE_DELIVERY` also carry the snapshotted locale for remote `/tell` and
 `/reply`. Wire 9's payload additions were not compatible with wire 8. Wire 10
 adds authenticated player-preference GET/SET/STATE frames for UUID-based
-personal ignore lists. Velocity persists them in `player-preferences.properties`;
-each Paper edge loads the current player's list after login or backend transfer.
-The preference owner must be online on the requesting backend, and updates are
-persisted before success is returned. Install matching Paper and Velocity
-artifacts together; wire 9 peers are explicitly rejected.
+personal ignore lists. Wire 11 expands that state with a separate administrator-
+enforced ignore list and translation language/on-off preferences. Velocity
+persists all of them in `player-preferences.properties`; each Paper edge loads
+the current player's state after login or backend transfer. Personal ignore and
+translation updates require the owner to be online on the requesting backend.
+An authenticated Paper administrator may set/remove an enforced ignore for an
+offline player or one on another backend. Updates are persisted before success
+is returned and pushed to the owner's current backend when online. Install
+matching Paper and Velocity artifacts together; wire 10 and earlier peers are
+explicitly rejected.
 
 `MESSAGE` is ACKed by logical ID. Velocity deduplicates before observer dispatch
 and cross-backend fan-out. The authority selects the canonical final content
@@ -69,7 +74,7 @@ and UNKNOWN means the provider is still synchronizing. UNKNOWN is retried three
 times; if it remains unresolved the notification is withheld from normal users
 and a diagnostic is logged. Presence is not observed or retransmitted by
 LunaBridge. Earlier wire 8 added the LOGIN reveal event and wire 9 added the
-routed chat source locale described above. Current wire 10 adds network-wide
+routed chat source locale described above. Current wire 11 carries network-wide
 player preference frames; older wires are incompatible and must not be mixed.
 A mixed deployment is unavailable until every component is upgraded.
 

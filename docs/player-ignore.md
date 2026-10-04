@@ -7,6 +7,10 @@ speaking:
   sender.
 - `/lunachat unignore <player>` restores those messages.
 - `/lunachat ignore list` displays the sender's current ignore list.
+- `/lunachat admin ignore <player1> <player2>` adds a protected admin-enforced
+  ignore: player1 will not see player2's chat, while player2 can still speak.
+- `/lunachat admin unignore <player1> <player2>` removes that admin-enforced
+  ignore. Player1's ordinary `/unignore` cannot remove an admin-enforced entry.
 
 The relationship is directed and UUID-based. It applies to LunaChat channel and
 global chat, plain Bukkit normal chat when LunaChat handles it, and LunaChat
@@ -15,10 +19,13 @@ player can chat and receive messages normally. Hidden players are not suggested
 or resolved unless already visible to the command sender.
 
 In network-edge mode, Velocity is the durable authority. Paper reads and updates
-the owner's preferences over authenticated wire 10 frames; Velocity accepts an
-update only when the owner is currently connected through that requesting
-backend and saves it before acknowledging success. Paper keeps a local cache for
-delivery and short authority interruptions. Standalone mode stores preferences
-in `player-ignores.yml` beside the Paper plugin data. Network mode requires all
-Paper and Velocity artifacts to be upgraded together because wire 9 peers are
-rejected.
+personal ignore settings over authenticated wire 11 frames; Velocity accepts
+those changes only when the owner is connected through the requesting backend.
+The admin command requires `lunachat-admin.ignore`, can target a player on
+another backend or offline, and stores the enforced relationship separately so
+the player cannot remove it with `/unignore`. Velocity persists both ignore
+lists in `player-preferences.properties` and pushes updates to an online owner's
+current backend. Paper keeps a synchronized local cache for delivery. Standalone
+mode stores both lists in `player-ignores.yml` beside the Paper plugin data.
+Network mode requires all Paper and Velocity artifacts to be upgraded together;
+wire 10 and earlier peers are rejected.

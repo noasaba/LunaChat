@@ -39,4 +39,12 @@ public class PluginMetadataTest {
             }
         }
     }
+
+    @Test public void adminIgnorePermissionIsDeclaredAndIncludedInAdminWildcard() throws IOException {
+        try (var stream = LunaChatBukkit.class.getResourceAsStream("/plugin.yml")) {
+            String metadata = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(metadata.contains("lunachat-admin.ignore:"));
+            assertTrue(metadata.contains("lunachat-admin.ignore: true"));
+        }
+    }
 }

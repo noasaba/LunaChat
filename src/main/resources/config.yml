@@ -128,6 +128,20 @@ integration:
 # API keys are read from the named environment variables and are never logged.
 translation:
   enabled: false
+  # Restrict source and recipient languages to control provider usage.
+  # BCP-47 tags; actual support depends on the provider. English/Japanese start enabled.
+  allowed-languages:
+    - en
+    - ja
+    # Uncomment only the additional languages you want to permit:
+    # - ko       # Korean
+    # - zh-Hans  # Simplified Chinese
+    # - zh-Hant  # Traditional Chinese
+    # - fr       # French
+    # - de       # German
+    # - es       # Spanish
+    # - pt-BR    # Brazilian Portuguese
+    # - ru       # Russian
   provider: openai-compatible # deepl, google, openai, gemini, deepseek, ollama, openai-compatible
   timeout-millis: 2000
   maximum-message-length: 512

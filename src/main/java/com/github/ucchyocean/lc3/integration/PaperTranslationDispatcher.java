@@ -3,6 +3,7 @@ package com.github.ucchyocean.lc3.integration;
 import com.github.ucchyocean.lc3.LunaChatConfig;
 import com.github.ucchyocean.lc3.LunaChatBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMember;
+import com.github.ucchyocean.lc3.util.ChatColor;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
@@ -306,7 +307,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
      */
     boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format) {
         if (service == null && phraseBook.isEmpty()) return false;
-        LanguageTag source = sourceLanguage(sourceLocale);
+        LanguageTag source = configuredSourceLanguage(sourceLocale);
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (ChannelMember member : recipients) {
             if (!(member instanceof com.github.ucchyocean.lc3.member.ChannelMemberBukkit bukkit)
@@ -341,7 +342,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     boolean dispatchNormal(String sourceLocale, String body, Collection<Player> recipients,
             String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
         if (service == null && phraseBook.isEmpty()) return false;
-        LanguageTag source = sourceLanguage(sourceLocale);
+        LanguageTag source = configuredSourceLanguage(sourceLocale);
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (Player recipient : recipients) {
             DeliverySlot slot = reserve(recipient);
@@ -382,6 +383,12 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     java.util.concurrent.CompletableFuture<TranslationResult> translate(
             String body, LanguageTag source, LanguageTag target) {
+        source = allowedLanguage(source);
+        target = allowedLanguage(target);
+        if (source == null || target == null) {
+            return java.util.concurrent.CompletableFuture.completedFuture(
+                    TranslationResult.original(body, TranslationResult.Status.FALLBACK_CLOSED));
+        }
         String custom = phraseBook.find(body, source, target);
         if (custom != null) {
             return java.util.concurrent.CompletableFuture.completedFuture(TranslationResult.translated(custom));
@@ -394,13 +401,36 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     private LanguageTag targetLanguage(java.util.UUID playerId, String clientLocale) {
-        return selectedLanguage(preferences.get(playerId), clientLocale);
+        return selectedLanguage(preferences.get(playerId), clientLocale, allowedLanguages());
+    }
+
+    private List<LanguageTag> allowedLanguages() {
+        return config == null ? List.of(LanguageTag.of("en"), LanguageTag.of("ja"))
+                : config.getTranslationAllowedLanguages();
+    }
+
+    private LanguageTag configuredSourceLanguage(String locale) {
+        return allowedLanguage(sourceLanguage(locale));
+    }
+
+    private LanguageTag allowedLanguage(LanguageTag language) {
+        if (language == null) return null;
+        return allowedLanguages().stream()
+                .filter(allowed -> sameLanguage(language, allowed))
+                .findFirst().orElse(null);
     }
 
     static LanguageTag selectedLanguage(java.util.Optional<LanguageTag> preference, String clientLocale) {
         return preference.orElseGet(() -> LanguageTag.fromMinecraftLocale(clientLocale)
                 .or(() -> LanguageTag.parse(clientLocale == null ? null : clientLocale.replace('_', '-')))
                 .orElse(null));
+    }
+
+    static LanguageTag selectedLanguage(java.util.Optional<LanguageTag> preference, String clientLocale,
+            List<LanguageTag> allowedLanguages) {
+        LanguageTag selected = selectedLanguage(preference, clientLocale);
+        if (selected == null) return null;
+        return allowedLanguages.stream().filter(allowed -> sameLanguage(selected, allowed)).findFirst().orElse(null);
     }
 
     static LanguageTag sourceLanguage(String locale) {
@@ -418,7 +448,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     static String translatedDisplay(TranslationResult result, String original) {
         if (result == null) return original;
         if (result.status() == TranslationResult.Status.TRANSLATED && !result.text().equals(original)) {
-            return result.text() + "(" + original + ")";
+            return result.text() + ChatColor.GRAY + "(" + original + ")" + ChatColor.RESET;
         }
         return result.text();
     }
