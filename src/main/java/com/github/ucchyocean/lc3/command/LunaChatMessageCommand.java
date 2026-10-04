@@ -221,19 +221,24 @@ public class LunaChatMessageCommand {
      * @return プレイヤー名リスト
      */
     private List<String> getListPlayerNames(ChannelMember sender, String pre) {
-        String prefix = pre.toLowerCase();
-        List<String> items = new ArrayList<String>();
+        String prefix = pre.toLowerCase(java.util.Locale.ROOT);
+        List<String> candidates;
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole())) {
             com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
                     com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
-            if (integration != null) items.addAll(integration.visibleNetworkPlayerNames(sender, prefix));
-            return items;
+            candidates = integration == null
+                    ? java.util.List.of() : integration.visibleNetworkPlayerNames(sender, prefix);
+        } else {
+            candidates = PlayerVisibility.getVisibleOnlinePlayerNames(sender);
         }
-        for ( String pname : PlayerVisibility.getVisibleOnlinePlayerNames(sender) ) {
-            if ( pname.toLowerCase().startsWith(prefix) ) {
-                items.add(pname);
-            }
-        }
-        return items;
+        return filterPlayerNameCandidates(sender.getName(), prefix, candidates);
+    }
+
+    static List<String> filterPlayerNameCandidates(String senderName, String prefix, List<String> candidates) {
+        String needle = prefix == null ? "" : prefix.toLowerCase(java.util.Locale.ROOT);
+        return candidates.stream()
+                .filter(name -> name != null && (senderName == null || !name.equalsIgnoreCase(senderName)))
+                .filter(name -> name.toLowerCase(java.util.Locale.ROOT).startsWith(needle))
+                .toList();
     }
 }

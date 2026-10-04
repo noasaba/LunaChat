@@ -15,7 +15,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 public class LunaChatMessageCommandTest {
-
     @Test
     public void backendOutageIsNotReportedAsMissingPlayer() {
         RecordingMember sender = new RecordingMember();
@@ -34,6 +33,18 @@ public class LunaChatMessageCommandTest {
 
         assertEquals("[sender -> target] hello", Utility.stripColorCode(legacyText(echo)));
         assertTrue(hasSuggestedCommand(echo, "/tell target "));
+    }
+
+    @Test
+    public void tellCandidatesExcludeSenderCaseInsensitively() {
+        assertEquals(List.of("LunaE2EB"), LunaChatMessageCommand.filterPlayerNameCandidates(
+                "lunae2ea", "LunaE2E", List.of("LunaE2EA", "LunaE2EB", "Other")));
+    }
+
+    @Test
+    public void tellCandidatesUseLocaleIndependentPrefixMatching() {
+        assertEquals(List.of("Invitee"), LunaChatMessageCommand.filterPlayerNameCandidates(
+                "Sender", "inv", List.of("Invitee", "Other")));
     }
 
     private static boolean hasSuggestedCommand(BaseComponent[] components, String command) {
