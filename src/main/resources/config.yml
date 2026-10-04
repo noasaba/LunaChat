@@ -139,7 +139,7 @@ translation:
     enabled: true
     maximum-size: 10000
     maximum-text-length: 128 # longer messages are translated but not cached
-    expire-after-days: 1 # -1 keeps entries indefinitely; otherwise age is measured from the successful translation
+    expire-after-days: 1 # -1 disables age and capacity eviction; otherwise age starts at successful translation
   rate-limit:
     requests-per-minute: 30 # per Paper server; 0 disables the limit
   providers:

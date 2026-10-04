@@ -21,7 +21,7 @@ translation:
     enabled: true
     maximum-size: 10000
     maximum-text-length: 128
-    expire-after-days: 1 # -1 means no time-based expiration
+    expire-after-days: 1 # -1 means no age or capacity eviction
   rate-limit:
     requests-per-minute: 30 # per Paper server; 0 disables the limit
   providers:
@@ -89,9 +89,10 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   prompt version. NFC, surrounding whitespace, and line endings are normalized;
   letter case, punctuation, and internal spaces are preserved. By default,
   entries are retranslated after one day from the successful translation;
-  `translation.cache.expire-after-days: -1` disables age-based expiration and
-  capacity eviction (the database can then grow indefinitely). For finite
-  retention, `maximum-size` also evicts the oldest entries when full. Cache
+  `translation.cache.expire-after-days: -1` disables both age-based expiration
+  and capacity eviction for the memory and SQLite caches (the database can then
+  grow indefinitely). For finite retention, `maximum-size` also evicts the
+  oldest entries when full. Cache
   reads and writes run off the server thread. A database initialization failure
   falls back to memory for that Paper session; runtime cache I/O errors are
   logged once and do not block translation delivery.

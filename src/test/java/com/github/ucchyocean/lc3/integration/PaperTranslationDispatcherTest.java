@@ -111,6 +111,27 @@ public class PaperTranslationDispatcherTest {
     }
 
     @Test
+    public void permanentCacheRetentionDisablesCapacityEviction() throws Exception {
+        java.io.File permanentDirectory = temporary.newFolder("permanent-cache");
+        Files.writeString(permanentDirectory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  cache:\n    enabled: true\n"
+                        + "    maximum-size: 2\n    expire-after-days: -1\nngword: []\n");
+        LunaChatConfig permanent = new LunaChatConfig(permanentDirectory, null);
+        var permanentSizes = PaperTranslationDispatcher.translationCacheCapacities(permanent);
+        assertEquals(Integer.MAX_VALUE, permanentSizes.inMemoryMaximumSize());
+        assertEquals(0, permanentSizes.persistentMaximumSize());
+
+        java.io.File finiteDirectory = temporary.newFolder("finite-cache");
+        Files.writeString(finiteDirectory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  cache:\n    enabled: true\n"
+                        + "    maximum-size: 2\n    expire-after-days: 30\nngword: []\n");
+        LunaChatConfig finite = new LunaChatConfig(finiteDirectory, null);
+        var finiteSizes = PaperTranslationDispatcher.translationCacheCapacities(finite);
+        assertEquals(2, finiteSizes.inMemoryMaximumSize());
+        assertEquals(2, finiteSizes.persistentMaximumSize());
+    }
+
+    @Test
     public void defaultsGeminiToTheCurrentFlashLiteModel() throws Exception {
         Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
                 "translation:\n  providers:\n    gemini:\n      api-key-env: GEMINI_API_KEY\nngword: []\n");

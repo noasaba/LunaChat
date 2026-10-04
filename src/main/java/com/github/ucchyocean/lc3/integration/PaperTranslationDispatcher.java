@@ -40,6 +40,9 @@ import java.util.logging.Logger;
 final class PaperTranslationDispatcher implements AutoCloseable {
     private static final AtomicInteger PENDING_DELIVERIES = new AtomicInteger();
     private static final ConcurrentHashMap<java.util.UUID, DeliveryQueue> DELIVERY_QUEUES = new ConcurrentHashMap<>();
+
+    record TranslationCacheCapacities(int inMemoryMaximumSize, int persistentMaximumSize) {}
+
     private final LunaChatConfig config;
     private final TranslationService service;
     private final TranslationProfile profile;
@@ -161,8 +164,9 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                     return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences);
                 }
             }
-            int cacheSize = config.isTranslationCacheEnabled() ? config.getTranslationCacheMaximumSize() : 0;
-            TranslationService.Config serviceConfig = new TranslationService.Config(cacheSize,
+            TranslationCacheCapacities cacheCapacities = translationCacheCapacities(config);
+            TranslationService.Config serviceConfig = new TranslationService.Config(
+                    cacheCapacities.inMemoryMaximumSize(),
                     config.getTranslationCacheMaximumTextLength(),
                     Duration.ofMillis(config.getTranslationCacheExpireMillis()), timeout,
                     config.getTranslationThreads(), config.getTranslationQueueCapacity(),
@@ -173,7 +177,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             if (config.isTranslationCacheEnabled() && plugin != null) {
                 try {
                     TranslationCache cache = new SqliteTranslationCache(
-                            new File(plugin.getDataFolder(), "translation-cache.db"), cacheSize);
+                            new File(plugin.getDataFolder(), "translation-cache.db"),
+                            cacheCapacities.persistentMaximumSize());
                     service = new TranslationService(provider, serviceConfig,
                             new LoggingTranslationCache(cache, logger));
                 } catch (java.sql.SQLException databaseUnavailable) {
@@ -199,6 +204,15 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     static String translationPromptVersion(String provider) {
         return "gemini".equals(provider) ? "lunachat-gemini-translation-v2" : "lunachat-translation-v1";
+    }
+
+    static TranslationCacheCapacities translationCacheCapacities(LunaChatConfig config) {
+        if (!config.isTranslationCacheEnabled()) return new TranslationCacheCapacities(0, 0);
+        if (config.getTranslationCacheExpireMillis() == 0L) {
+            return new TranslationCacheCapacities(Integer.MAX_VALUE, 0);
+        }
+        int maximumSize = config.getTranslationCacheMaximumSize();
+        return new TranslationCacheCapacities(maximumSize, maximumSize);
     }
 
     private static PaperTranslationDispatcher unavailable(Logger logger, String provider, LunaChatConfig config,
