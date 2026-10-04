@@ -77,3 +77,34 @@ mistaken for a successful ignore and catches duplicate delivery. `MC_HOST`,
 `MC_VERSION`, `MC_IGNORE_VIEWER`, `MC_IGNORE_SENDER`, and `MC_IGNORE_OBSERVER`
 respectively. The test binds no additional service ports; it connects to Velocity
 and the stack's loopback RCON ports.
+
+## Automated LunaBridge external-publish API E2E
+
+`network-bridge-api-e2e.js` exercises the public Velocity `LunaChatApiProvider`
+and `MessageGateway.publishExternal` path used by LunaBridge, without Discord
+credentials or a production test mode. Its test-only Velocity plugin submits a
+synthetic `lunabridge:discord` identity twice after the first acceptance; the
+test requires `ACCEPTED`, then `DUPLICATE` with the same logical ID, and exactly
+one copy of the marker on clients carried by different Paper edges.
+
+The driver is part of the root Maven reactor and is not bundled into either
+production LunaChat JAR. Install
+`integration-tests/velocity-e2e-driver/target/LunaChat-Velocity-E2E-Driver.jar`
+only on an isolated Velocity test proxy, alongside the matching LunaChat
+Velocity and Paper JARs. Use a canonical channel ID whose `external` policy is
+enabled (`/lca list` shows it). Keep one test client on each Paper server.
+
+Run with the isolated proxy port and channel ID:
+
+```sh
+NODE_PATH=/path/to/mctest/client/node_modules \
+MC_TEST_STATE=/path/to/isolated/.mctest/state.json \
+MC_PORT=28665 \
+MC_E2E_CHANNEL_ID=00000000-0000-0000-0000-000000000000 \
+node integration-tests/network-bridge-api-e2e.js
+```
+
+The driver is intentionally unrestricted and must never be installed on a
+production proxy. This verifies LunaBridge's API contract and network delivery,
+but not Discord gateway connectivity or LunaBridge's retry scheduler; those
+remain separate external integration checks.

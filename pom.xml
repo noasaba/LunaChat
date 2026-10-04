@@ -25,6 +25,7 @@
     <module>lunachat-api-testkit</module>
     <module>lunachat-paper</module>
     <module>lunachat-velocity</module>
+    <module>integration-tests/velocity-e2e-driver</module>
   </modules>
 
   <properties>
