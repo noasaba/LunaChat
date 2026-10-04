@@ -4,16 +4,28 @@ import com.github.ucchyocean.lc3.LunaChatConfig;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook;
 import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
+import com.github.ucchyocean.lunachat.core.translation.TranslationCache;
 import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
 import com.github.ucchyocean.lunachat.core.translation.TranslationService;
+import com.github.ucchyocean.lunachat.integration.translation.provider.GeminiTranslationProvider;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.Test;
 import org.junit.Rule;
 import org.junit.rules.TemporaryFolder;
 
 import java.nio.file.Files;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
 
@@ -104,6 +116,79 @@ public class PaperTranslationDispatcherTest {
                 "translation:\n  providers:\n    gemini:\n      api-key-env: GEMINI_API_KEY\nngword: []\n");
         LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
         assertEquals("gemini-3.5-flash-lite", config.getTranslationGeminiModel());
+    }
+
+    @Test
+    public void geminiPromptChangeDoesNotReuseOldCachedJsonWrappers() {
+        assertEquals("lunachat-gemini-translation-v2",
+                PaperTranslationDispatcher.translationPromptVersion("gemini"));
+        assertEquals("lunachat-translation-v1",
+                PaperTranslationDispatcher.translationPromptVersion("openai"));
+    }
+
+    @Test
+    public void geminiStructuredWrapperDoesNotEscapeToChatOrReuseStaleCache() throws Exception {
+        HttpServer mock = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger providerRequests = new AtomicInteger();
+        AtomicReference<String> responseMimeType = new AtomicReference<>();
+        mock.createContext("/", exchange -> {
+            providerRequests.incrementAndGet();
+            JsonObject requestBody = new com.google.gson.JsonParser()
+                    .parse(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8))
+                    .getAsJsonObject();
+            responseMimeType.set(requestBody.getAsJsonObject("generationConfig")
+                    .get("responseMimeType").getAsString());
+
+            JsonObject responsePart = new JsonObject();
+            responsePart.addProperty("text", "{\"translated_text\":\"こんにちは\"}");
+            JsonArray parts = new JsonArray();
+            parts.add(responsePart);
+            JsonObject content = new JsonObject();
+            content.add("parts", parts);
+            JsonObject candidate = new JsonObject();
+            candidate.add("content", content);
+            candidate.addProperty("finishReason", "STOP");
+            JsonArray candidates = new JsonArray();
+            candidates.add(candidate);
+            JsonObject response = new JsonObject();
+            response.add("candidates", candidates);
+            byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        mock.start();
+
+        String model = "gemini-3.5-flash-lite";
+        TranslationProfile profile = new TranslationProfile("gemini", model,
+                PaperTranslationDispatcher.translationPromptVersion("gemini"));
+        ConcurrentHashMap<TranslationCache.Key, TranslationCache.Entry> cacheEntries = new ConcurrentHashMap<>();
+        TranslationCache cache = new TranslationCache() {
+            @Override public Entry get(Key key) { return cacheEntries.get(key); }
+            @Override public void put(Key key, String translatedText, long storedAtMillis) {
+                cacheEntries.put(key, new Entry(translatedText, storedAtMillis));
+            }
+            @Override public void remove(Key key) { cacheEntries.remove(key); }
+        };
+        cache.put(new TranslationCache.Key("hello", "en", "ja", "gemini", model,
+                "lunachat-translation-v1"), "{\"translated_text\":\"STALE CACHE WRAPPER\"}",
+                System.currentTimeMillis());
+        TranslationService.Config serviceConfig = new TranslationService.Config(8, 128, Duration.ofHours(1),
+                Duration.ofSeconds(2), 1, 8, 1, 0, 3, Duration.ofSeconds(1));
+        try (TranslationService service = new TranslationService(new GeminiTranslationProvider(
+                HttpClient.newHttpClient(), URI.create("http://127.0.0.1:" + mock.getAddress().getPort()),
+                "test-only-key", model, Duration.ofSeconds(2)), serviceConfig, cache);
+                PaperTranslationDispatcher dispatcher = new PaperTranslationDispatcher(null, service, profile,
+                        TranslationPhraseBook.empty())) {
+            TranslationResult result = dispatcher.translate("hello", LanguageTag.of("en"), LanguageTag.of("ja"))
+                    .join();
+            assertEquals("こんにちは(hello)", PaperTranslationDispatcher.translatedDisplay(result, "hello"));
+        } finally {
+            mock.stop(0);
+        }
+        assertEquals(1, providerRequests.get());
+        assertEquals("text/plain", responseMimeType.get());
     }
 
     @Test

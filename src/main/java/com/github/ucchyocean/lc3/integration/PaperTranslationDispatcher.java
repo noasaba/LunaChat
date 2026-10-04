@@ -186,7 +186,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             logger.info("LunaChat translation enabled: provider=" + providerId + " (credentials "
                     + (requiresCredential(providerId) ? "configured" : "not required") + ")");
             return new PaperTranslationDispatcher(config, service,
-                    new TranslationProfile(providerId, model, "lunachat-translation-v1"), phraseBook, preferences);
+                    new TranslationProfile(providerId, model, translationPromptVersion(providerId)),
+                    phraseBook, preferences);
         } catch (RuntimeException invalid) {
             logger.warning("LunaChat translation could not initialize; messages remain untranslated ("
                     + invalid.getClass().getSimpleName() + ").");
@@ -195,6 +196,10 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     private static boolean requiresCredential(String provider) { return !provider.equals("ollama"); }
+
+    static String translationPromptVersion(String provider) {
+        return "gemini".equals(provider) ? "lunachat-gemini-translation-v2" : "lunachat-translation-v1";
+    }
 
     private static PaperTranslationDispatcher unavailable(Logger logger, String provider, LunaChatConfig config,
             TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences) {

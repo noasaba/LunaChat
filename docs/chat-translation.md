@@ -42,8 +42,11 @@ that default at runtime.
 Gemini 3 models use minimal thinking for Flash-Lite and low thinking for other
 models to reduce latency and token use. The adapter leaves temperature at the
 model default, bounds generated output based on input length, and rejects
-truncated or non-normal completions. Configure keys in the service environment
-before starting Paper. Do not put keys in shared configuration or logs.
+truncated or non-normal completions. Gemini requests plain-text output and
+defensively extracts the `translated_text` value if a model still returns that
+JSON wrapper; the changed prompt has its own cache version so old wrapped
+results are not reused. Configure keys in the service environment before
+starting Paper. Do not put keys in shared configuration or logs.
 
 The implementation uses JDK `HttpClient` and the Gson dependency already
 shaded by LunaChat. The official provider SDKs and LangChain4j would add larger
@@ -138,15 +141,17 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   external provider translation to finish; rate-limited/provider-failed
   recipients receive the original message, and LunaBridge should not retry an
   accepted post to try to recover a translation.
-- The current LunaBridge publisher uses the one-argument API and does not send
-  a source language, so its Discord posts are not translated yet. To enable
-  them safely, the bridge needs an explicit source-language mapping per Discord
-  route and must call the overload on every attempt. That overload was added in
-  Integration API `1.1.0`: the bridge must compile against `1.1.0` and check the
-  runtime API version before calling it. With API `1.0.0`, it must keep using
-  the one-argument method (messages stay untranslated) or refuse that feature;
-  unconditionally calling the new method against `1.0.0` can cause
-  `NoSuchMethodError`. LunaChat's external idempotency receipts are in memory;
+- LunaBridge `0.3.0-beta.32` adds an optional
+  `discord.channels.<channel-id>.source-language` mapping and passes it through
+  `publishExternal(request, sourceLanguage)` on each attempt; the retry queue
+  retains that value. Earlier Bridge builds using only the one-argument API do
+  not provide source-language metadata, so Discord posts remain untranslated.
+  The overload is part of Integration API `1.1.0`. When Bridge runs with API
+  `1.0.0`, it falls back to the one-argument API and logs a warning; the post
+  can still be accepted, but recipients see the original. The Bridge's
+  `external publish request` log records the configured language before method
+  selection, so that line alone does not prove that API `1.1.0` was used.
+  LunaChat's external idempotency receipts are in memory;
   same-process retries with the same identity are deduplicated, but after an
   authority restart a retried identity may be admitted again. Short exact-text
   retries can still hit the persistent translation cache, while longer-than-

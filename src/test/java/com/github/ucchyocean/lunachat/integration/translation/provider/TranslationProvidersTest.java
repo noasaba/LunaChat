@@ -159,6 +159,20 @@ public class TranslationProvidersTest {
     }
 
     @Test
+    public void geminiUnwrapsJsonEncodedTranslationText() {
+        for (boolean fenced : List.of(false, true)) {
+            response.set(body -> {
+                String json = "{\"translated_text\":\"翻訳済み " + markers(body) + "\"}";
+                return geminiResponse(fenced ? "```json\n" + json + "\n```" : json);
+            });
+            String translated = new GeminiTranslationProvider(HttpClient.newHttpClient(), endpoint, "local-secret",
+                    "gemini-3.5-flash-lite", Duration.ofSeconds(2))
+                    .translate(request()).toCompletableFuture().join();
+            assertEquals("翻訳済み https://example.test", translated);
+        }
+    }
+
+    @Test
     public void geminiDoesNotSendGeminiThreeThinkingSettingsToOlderModels() {
         response.set(body -> geminiResponse("翻訳済み " + markers(body)));
         new GeminiTranslationProvider(HttpClient.newHttpClient(), endpoint, "local-secret", "gemini-2.5-flash",
@@ -232,7 +246,11 @@ public class TranslationProvidersTest {
         JsonObject generation = payload.getAsJsonObject("generationConfig");
         assertFalse("Gemini 3 should use its recommended default temperature", generation.has("temperature"));
         assertEquals(512, generation.get("maxOutputTokens").getAsInt());
+        assertEquals("text/plain", generation.get("responseMimeType").getAsString());
         assertEquals("minimal", generation.getAsJsonObject("thinkingConfig").get("thinkingLevel").getAsString());
+        String systemPrompt = payload.getAsJsonObject("systemInstruction").getAsJsonArray("parts")
+                .get(0).getAsJsonObject().get("text").getAsString();
+        assertTrue(systemPrompt.contains("never return JSON"));
     }
 
     private static String deepLResponse(String text) {
