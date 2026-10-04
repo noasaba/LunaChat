@@ -57,8 +57,21 @@ operation; direct REST adapters keep Velocity free of translation libraries.
 - When one-line Japanize is enabled, translation mode sends the translated
   primary body separately and keeps the Japanize companion as its own
   untranslated supplementary line.
-- Player source locale is snapshotted when the message is routed; each local
-  Paper recipient's current Minecraft locale selects the target language.
+- Unless overridden, a player's source locale is read from that player's
+  Minecraft client locale when they send a message. Each recipient's current
+  client locale selects the target language.
+- Players can use `/lc locale <language>` to set a BCP-47 locale (for example,
+  `en` or `zh-Hant`). That selection is used both as the player's outgoing
+  source language and as the target language for messages delivered to them.
+  `/lc locale` shows the current choice, and `/lc locale reset` returns to the
+  current Minecraft client locale.
+- `/lc translate off|on|status` controls whether that player receives automatic
+  translations. It does not change the source language they announce to other
+  players. Both locale and translation-enabled preferences are keyed by player
+  UUID and saved in `plugins/LunaChat/translation-preferences.yml`; they survive
+  disconnects and restarts of that Paper server. Preferences are local to each
+  Paper server and are not synchronized across backends; currently, players
+  must set the choice separately on each backend where they play.
 - A player may override the source language for one chat line with a supported
   locale prefix, for example `!en hello`. The prefix is removed before delivery
   and before translation, so the message is treated as English even when the
