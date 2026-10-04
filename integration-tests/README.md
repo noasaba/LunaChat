@@ -129,3 +129,23 @@ The driver is intentionally unrestricted and must never be installed on a
 production proxy. This verifies LunaBridge's API contract and network delivery,
 but not Discord gateway connectivity or LunaBridge's retry scheduler; those
 remain separate external integration checks.
+
+## Automated tell-candidate presence E2E
+
+`network-tell-completion-e2e.js` sends the Minecraft protocol's tab-completion
+request through Velocity and checks that a logged-out name (seeded in Paper's
+offline-player cache) is not suggested, the sender is excluded, a live player
+is suggested, and that player's name disappears after logout. It requires one isolated loopback
+Velocity + two-Paper stack, no existing players, and the explicit
+`MC_E2E_ALLOW_EMPTY_LOOPBACK=1` opt-in. The test uses two offline synthetic
+clients at a time (three total, including the offline-cache seed) and moves the
+target with Velocity's `/server paper-2` command; never use it against a
+production server.
+
+```sh
+NODE_PATH=/path/to/mctest/client/node_modules \
+MC_HOST=127.0.0.1 \
+MC_PORT=28577 \
+MC_E2E_ALLOW_EMPTY_LOOPBACK=1 \
+node integration-tests/network-tell-completion-e2e.js
+```
