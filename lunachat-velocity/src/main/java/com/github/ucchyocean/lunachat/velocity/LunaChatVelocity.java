@@ -31,14 +31,14 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 
-@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.31-SNAPSHOT",
+@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.32-SNAPSHOT",
         dependencies = {@Dependency(id = "svsync", optional = true)},
         description = "LunaChat network authority for Velocity 4.1")
 public final class LunaChatVelocity implements LunaChatApiProvider {
     public static final MinecraftChannelIdentifier CHANNEL = MinecraftChannelIdentifier.create(
             "lunachat", "network_v" + NetworkProtocol.VERSION);
     private static final MinecraftChannelIdentifier PREVIOUS_CHANNEL =
-            MinecraftChannelIdentifier.create("lunachat", "network_v8");
+            MinecraftChannelIdentifier.create("lunachat", "network_v9");
     private final ProxyServer proxy;
     private final Logger logger;
     private final Path dataDirectory;
@@ -90,7 +90,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         if (PREVIOUS_CHANNEL.equals(event.getIdentifier())) {
             event.setResult(PluginMessageEvent.ForwardResult.handled());
             if (oldWireWarningLogged.compareAndSet(false, true)) {
-                logger.warn("Rejected LunaChat wire 8 backend: wire 9 is required; upgrade Paper and Velocity together.");
+                logger.warn("Rejected LunaChat wire 9 backend: wire 10 is required; upgrade Paper and Velocity together.");
             }
             return;
         }

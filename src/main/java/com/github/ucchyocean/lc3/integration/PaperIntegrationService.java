@@ -37,12 +37,14 @@ public final class PaperIntegrationService {
     private final InMemoryChannelDirectory directory = new InMemoryChannelDirectory();
     private final ThreadLocal<Pending> externalCall = new ThreadLocal<>();
     private final ThreadLocal<Boolean> canonicalRender = new ThreadLocal<>();
+    private final ThreadLocal<UUID> messageAuthor = new ThreadLocal<>();
     private final ThreadLocal<String> sourceLanguage = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> SUPPRESS_TRANSLATION = new ThreadLocal<>();
     private final IntegrationRuntime runtime;
     private final PaperNetworkEdge networkEdge;
     private volatile PaperTranslationDispatcher translation;
     private final PlayerTranslationPreferences translationPreferences;
+    private final PlayerIgnorePreferences playerIgnorePreferences;
     private final java.util.function.Consumer<Runnable> dispatch;
     private final java.util.logging.Logger logger;
     private volatile com.github.ucchyocean.lunachat.core.network.AuthoritySnapshotCodec.Settings authoritySettings =
@@ -56,6 +58,8 @@ public final class PaperIntegrationService {
         LunaChatConfig config = plugin.getLunaChatConfig();
         translationPreferences = PlayerTranslationPreferences.open(
                 new java.io.File(plugin.getDataFolder(), "translation-preferences.yml"), logger);
+        playerIgnorePreferences = PlayerIgnorePreferences.open(
+                new java.io.File(plugin.getDataFolder(), "player-ignores.yml"), logger);
         translation = PaperTranslationDispatcher.create(config, logger, translationPreferences);
         refresh();
         if ("network_edge".equals(config.getIntegrationRole())) {
@@ -86,6 +90,7 @@ public final class PaperIntegrationService {
         this.networkEdge = null;
         this.translation = null;
         this.translationPreferences = PlayerTranslationPreferences.inMemory();
+        this.playerIgnorePreferences = PlayerIgnorePreferences.inMemory();
         refresh();
         runtime = IntegrationRuntime.authority(RuntimeRole.STANDALONE_AUTHORITY, directory,
                 new ExternalDeliverySink() {
@@ -143,6 +148,7 @@ public final class PaperIntegrationService {
             }
             boolean preserveCanonicalContent = preservesCanonicalContent(runtime.runtimeRole(), proposed.origin().kind());
             if (preserveCanonicalContent) canonicalRender.set(Boolean.TRUE);
+            if (proposed.author() instanceof MessageAuthor.Player player) messageAuthor.set(player.uuid());
             if (sourceLocale != null && !sourceLocale.isBlank()) sourceLanguage.set(sourceLocale);
             if (!preserveCanonicalContent) externalCall.set(new Pending(proposed, completion));
             try {
@@ -164,6 +170,7 @@ public final class PaperIntegrationService {
             } finally {
                 externalCall.remove();
                 canonicalRender.remove();
+                messageAuthor.remove();
                 sourceLanguage.remove();
             }
         });
@@ -239,6 +246,8 @@ public final class PaperIntegrationService {
 
     public String currentSourceLocale() { return sourceLanguage.get(); }
 
+    public UUID currentMessageAuthorId() { return messageAuthor.get(); }
+
     public boolean isTranslationActive() { return translation != null; }
 
     public Optional<LanguageTag> playerTranslationLanguage(UUID playerId) {
@@ -247,6 +256,69 @@ public final class PaperIntegrationService {
 
     public boolean isPlayerTranslationEnabled(UUID playerId) {
         return translationPreferences.isTranslationEnabled(playerId);
+    }
+
+    public java.util.Set<UUID> playerIgnoredPlayers(UUID playerId) {
+        return playerIgnorePreferences.get(playerId);
+    }
+
+    public boolean usesNetworkAuthority() { return networkEdge != null; }
+
+    public java.util.concurrent.CompletableFuture<com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State>
+            playerIgnorePreferences(UUID playerId) {
+        if (networkEdge != null) return networkEdge.requestPlayerPreferences(playerId);
+        return java.util.concurrent.CompletableFuture.completedFuture(new com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State(
+                "OK", new com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.Preferences(
+                        playerId, playerIgnorePreferences.get(playerId))));
+    }
+
+    public boolean isPlayerIgnoring(UUID recipientId, UUID senderId) {
+        if (recipientId == null || senderId == null || recipientId.equals(senderId)) return false;
+        // In network mode, fail closed until the authoritative ignore list has
+        // been loaded for this backend session, avoiding a transfer-time leak.
+        if (networkEdge != null && !playerIgnorePreferences.isLoaded(recipientId)) return true;
+        return com.github.ucchyocean.lunachat.core.network.PlayerIgnorePolicy.hides(
+                recipientId, senderId, playerIgnorePreferences.get(recipientId));
+    }
+
+    public boolean hasPlayerIgnorePreferences(UUID playerId) {
+        return networkEdge == null || playerIgnorePreferences.isLoaded(playerId);
+    }
+
+    void markPlayerIgnorePreferencesUnloaded(UUID playerId) {
+        playerIgnorePreferences.markUnloaded(playerId);
+    }
+
+    void replacePlayerIgnorePreferences(UUID playerId, java.util.Set<UUID> ignored) throws IOException {
+        playerIgnorePreferences.replace(playerId, ignored);
+    }
+
+    public java.util.concurrent.CompletableFuture<com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State>
+            updatePlayerIgnore(UUID owner, UUID target, boolean ignored) {
+        if (networkEdge != null) return networkEdge.updatePlayerIgnore(owner, target, ignored);
+        java.util.Set<UUID> updated = new java.util.HashSet<>(playerIgnorePreferences.get(owner));
+        if (ignored) updated.add(target); else updated.remove(target);
+        try {
+            playerIgnorePreferences.replace(owner, updated);
+            return java.util.concurrent.CompletableFuture.completedFuture(new com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.State(
+                    "OK", new com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec.Preferences(owner, updated)));
+        } catch (IOException failure) {
+            return java.util.concurrent.CompletableFuture.failedFuture(failure);
+        }
+    }
+
+    public java.util.UUID playerIdForName(String playerName) {
+        if (playerName == null || playerName.isBlank()) return null;
+        Player local = Bukkit.getPlayerExact(playerName);
+        if (local != null) return local.getUniqueId();
+        if (networkEdge != null) {
+            java.util.UUID online = networkEdge.networkPlayerId(playerName);
+            if (online != null) return online;
+        }
+        String cached = com.github.ucchyocean.lc3.LunaChat.getUUIDCacheData().getUUIDFromName(playerName);
+        if (cached == null) return null;
+        try { return UUID.fromString(cached); }
+        catch (IllegalArgumentException malformed) { return null; }
     }
 
     public void setPlayerTranslationLanguage(UUID playerId, LanguageTag language) throws IOException {
@@ -377,6 +449,10 @@ public final class PaperIntegrationService {
 
     /** Applies Velocity defaults only after the authenticated STATE snapshot exists. */
     public void applyAuthorityLogin(Player player) {
+        if (networkEdge != null) {
+            markPlayerIgnorePreferencesUnloaded(player.getUniqueId());
+            networkEdge.refreshPlayerPreferences(player.getUniqueId());
+        }
         applyAuthorityLogin(player, false);
     }
 

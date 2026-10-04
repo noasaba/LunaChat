@@ -17,6 +17,7 @@ import com.github.ucchyocean.lunachat.core.network.SecureFrame;
 import com.github.ucchyocean.lunachat.core.network.SecureFrameCodec;
 import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
 import com.github.ucchyocean.lunachat.core.network.PresenceCodec;
+import com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec;
 import com.github.ucchyocean.lunachat.core.network.NetworkProtocol;
 import com.github.ucchyocean.lunachat.api.RuntimeRole;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
@@ -46,6 +47,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final int protocolVersion;
     private final AuthorityChannelStore store;
     private final AuthorityMembershipStore memberships;
+    private final AuthorityPlayerPreferencesStore playerPreferenceStore;
     private final InMemoryChannelDirectory directory = new InMemoryChannelDirectory();
     private final SecureFrameCodec secure;
     private final AcceptedMessageCodec messages = new AcceptedMessageCodec();
@@ -54,6 +56,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final ChannelCreateCodec channelCreates = new ChannelCreateCodec();
     private final PrivateMessageCodec privateMessages = new PrivateMessageCodec();
     private final PresenceCodec presences = new PresenceCodec();
+    private final PlayerPreferencesCodec playerPreferences = new PlayerPreferencesCodec();
     private volatile PresenceVisibilityProvider presenceVisibilityProvider;
     private record PendingPrivate(String sourceNode, String targetNode, UUID target, Instant expires, int attempts) {}
     private final Map<UUID, PendingPrivate> privatePending = new ConcurrentHashMap<>();
@@ -84,9 +87,12 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         this.logger = logger;
         this.channel = channel;
         this.protocolVersion = channel.getId().endsWith("network_v6") ? 6
-                : channel.getId().endsWith("network_v7") ? 7 : NetworkProtocol.VERSION;
+                : channel.getId().endsWith("network_v7") ? 7
+                : channel.getId().endsWith("network_v8") ? 8
+                : channel.getId().endsWith("network_v9") ? 9 : NetworkProtocol.VERSION;
         this.store = store;
         this.memberships = new AuthorityMembershipStore(store.directory(), store.snapshot(), store.settings());
+        this.playerPreferenceStore = new AuthorityPlayerPreferencesStore(store.directory());
         this.pendingCapacity = pendingCapacity;
         this.receiptCapacity = receiptCapacity;
         directory.replace(store.snapshot());
@@ -236,6 +242,9 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.MEMBER_RESULT,
                         frame.logicalMessageId(), result.getBytes(StandardCharsets.UTF_8), Instant.now().plusSeconds(30));
                 for (String node : sessions.keySet()) sendState(node);
+            } else if ((frame.type() == FrameType.PLAYER_PREFERENCES_GET
+                    || frame.type() == FrameType.PLAYER_PREFERENCES_SET) && frame.logicalMessageId() != null) {
+                handlePlayerPreferences(sourceNode, frame);
             } else if (frame.type() == FrameType.CHANNEL_CREATE && frame.logicalMessageId() != null) {
                 if (!isCatalogSynchronized(sourceNode)) return;
                 var request = channelCreates.decode(frame.payload());
@@ -330,6 +339,45 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             sessions.remove(sourceNode);
             logger.warn("Rejected LunaChat frame from {}: {}", sourceNode, rejected.getMessage());
         }
+    }
+
+    private void handlePlayerPreferences(String sourceNode, SecureFrame frame) throws IOException {
+        UUID owner;
+        Set<UUID> ignored;
+        String status;
+        if (frame.type() == FrameType.PLAYER_PREFERENCES_GET) {
+            owner = playerPreferences.decodeRequest(frame.payload());
+            ignored = playerPreferenceStore.ignoredPlayers(owner);
+            status = isCatalogSynchronized(sourceNode) && playerIsOnSource(owner, sourceNode) ? "OK"
+                    : isCatalogSynchronized(sourceNode) ? "REJECTED" : "UNAVAILABLE";
+        } else {
+            PlayerPreferencesCodec.Mutation mutation = playerPreferences.decodeMutation(frame.payload());
+            owner = mutation.owner();
+            ignored = playerPreferenceStore.ignoredPlayers(owner);
+            if (!isCatalogSynchronized(sourceNode)) {
+                status = "UNAVAILABLE";
+            } else if (!playerIsOnSource(owner, sourceNode)) {
+                status = "REJECTED";
+            } else {
+                try {
+                    ignored = playerPreferenceStore.update(owner, mutation.target(), mutation.ignored());
+                    status = "OK";
+                } catch (IOException unavailable) {
+                    logger.error("LunaChat player preferences could not be persisted; existing state retained", unavailable);
+                    status = "UNAVAILABLE";
+                }
+            }
+        }
+        PlayerPreferencesCodec.State response = new PlayerPreferencesCodec.State(status,
+                new PlayerPreferencesCodec.Preferences(owner, ignored));
+        sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                frame.logicalMessageId(), playerPreferences.encodeState(response), Instant.now().plusSeconds(15));
+    }
+
+    private boolean playerIsOnSource(UUID owner, String sourceNode) {
+        var player = proxy.getPlayer(owner).orElse(null);
+        return player != null && player.isActive() && player.getCurrentServer()
+                .map(server -> server.getServerInfo().getName().equals(sourceNode)).orElse(false);
     }
 
     private void handlePrivateRequest(ServerConnection source, SecureFrame frame) throws IOException, FrameAuthenticationException {

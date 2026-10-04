@@ -33,6 +33,9 @@ commands:
            /<command> unhide channel (channel) - remove the mute of the specified channel.
            /<command> unhide (player) - remove the mute of the specified player.
            /<command> unhide player (player) - remove the mute of the specified player.
+           /<command> ignore (player) - hide that player's chat from you.
+           /<command> ignore list - display players whose chat you hide.
+           /<command> unignore (player) - show that player's chat again.
            /<command> info [channel] - display the information of the channel.
            /<command> log [channel] [key=value...] - display the logs of the channel.
            /<command> create (channel) - create the channel.
@@ -127,6 +130,9 @@ permissions:
   lunachat.translate:
     description: enable or disable received automatic translations
     default: true
+  lunachat.ignore:
+    description: hide selected players' chat only for yourself
+    default: true
   lunachat.log:
     description: log command permission
     default: true
@@ -180,6 +186,7 @@ permissions:
       lunachat.status: true
       lunachat.locale: true
       lunachat.translate: true
+      lunachat.ignore: true
       lunachat.log: true
       lunachat.create: true
       lunachat.remove: true

@@ -371,6 +371,14 @@ public class BukkitEventListener implements Listener {
                 }
             }
 
+            com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                    com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+            if (integration != null) {
+                java.util.UUID senderId = event.getPlayer().getUniqueId();
+                event.getRecipients().removeIf(recipient -> integration.isPlayerIgnoring(
+                        recipient.getUniqueId(), senderId));
+            }
+
             // 一時的にJapanizeスキップ設定かどうかを確認する
             boolean skipJapanize = false;
             String marker = config.getNoneJapanizeMarker();
@@ -437,8 +445,6 @@ public class BukkitEventListener implements Listener {
                 }
 
                 BaseComponent[] comps;
-                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
-                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
                 String sourceLocale = integration == null ? null : integration.currentSourceLocale();
                 if (sourceLocale == null || sourceLocale.isBlank()) {
                     sourceLocale = integration == null ? event.getPlayer().getLocale()
@@ -476,8 +482,6 @@ public class BukkitEventListener implements Listener {
                     event.setFormat(Utility.replaceColorCode(f));
                 }
 
-                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
-                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(integration.playerLanguage(event.getPlayer()), translationBody,
                                 event.getRecipients(), event.getFormat(),

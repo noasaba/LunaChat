@@ -7,6 +7,7 @@ package com.github.ucchyocean.lc3.channel;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -145,22 +146,35 @@ public class BukkitChannel extends Channel {
 
         // hideされている場合は、受信対象者から抜く。
         LunaChatAPI api = LunaChat.getAPI();
+        PaperIntegrationService integration = PaperIntegrationService.current();
         for ( ChannelMember cp : api.getHidelist(player) )  {
             if ( recipients.contains(cp) ) {
                 recipients.remove(cp);
             }
         }
+        UUID messageAuthorId = player instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null
+                ? bukkit.getPlayer().getUniqueId()
+                : integration == null ? null : integration.currentMessageAuthorId();
+        if (messageAuthorId != null && integration != null) {
+            recipients.removeIf(recipient -> recipient instanceof ChannelMemberBukkit bukkit
+                    && bukkit.getPlayer() != null
+                    && integration.isPlayerIgnoring(bukkit.getPlayer().getUniqueId(), messageAuthorId));
+        }
         int recipientsBeforeEvents = recipients.size();
 
         // LunaChatChannelMessageEvent イベントコール
         String name = (player != null) ? player.getDisplayName() : "<null>";
-        PaperIntegrationService integration = PaperIntegrationService.current();
         boolean canonicalRender = integration != null && integration.isCanonicalRender();
         if (!canonicalRender) {
             EventResult result = LunaChat.getEventSender().sendLunaChatChannelMessageEvent(
                     getName(), player, message, recipients, name, originalMessage);
             message = result.getMessage();
             recipients = result.getRecipients();
+        }
+        if (messageAuthorId != null && integration != null) {
+            recipients.removeIf(recipient -> recipient instanceof ChannelMemberBukkit bukkit
+                    && bukkit.getPlayer() != null
+                    && integration.isPlayerIgnoring(bukkit.getPlayer().getUniqueId(), messageAuthorId));
         }
 
         // 通常ブロードキャストなら、設定に応じてdynmapへ送信する

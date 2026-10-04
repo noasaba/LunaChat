@@ -53,6 +53,10 @@ public class LunaChatCommand {
         commands.add(new ModCommand());
         commands.add(new OptionCommand());
         commands.add(new TemplateCommand());
+        IgnoreCommand ignoreCommand = new IgnoreCommand(true);
+        IgnoreCommand unignoreCommand = new IgnoreCommand(false);
+        commands.add(ignoreCommand);
+        commands.add(unignoreCommand);
         TranslationCommand translationCommand = new TranslationCommand();
         commands.add(translationCommand);
         LocaleCommand localeCommand = new LocaleCommand();
@@ -68,6 +72,8 @@ public class LunaChatCommand {
         commonCommands.add(new UnhideCommand());
         commonCommands.add(new DictionaryCommand());
         commonCommands.add(new DicCommand());
+        commonCommands.add(ignoreCommand);
+        commonCommands.add(unignoreCommand);
         commonCommands.add(translationCommand);
         commonCommands.add(localeCommand);
         commonCommands.add(translateCommand);
@@ -234,6 +240,12 @@ public class LunaChatCommand {
             for (String value : List.of("reset", "auto")) {
                 if (value.startsWith(args[1].toLowerCase())) items.add(value);
             }
+            return items;
+
+        } else if ( args.length == 2 && (args[0].equalsIgnoreCase("ignore")
+                || args[0].equalsIgnoreCase("unignore")) ) {
+            ArrayList<String> items = new ArrayList<>(getListPlayerNames(sender, args[1]));
+            if (args[0].equalsIgnoreCase("ignore") && "list".startsWith(args[1].toLowerCase())) items.add("list");
             return items;
 
         } else if ( args.length == 2 && args[0].equalsIgnoreCase("translate") ) {
