@@ -72,6 +72,9 @@ URLs in both translated and original text. It resets the synthetic players' tran
 preferences when the run succeeds. It sends two offline-mode test clients and therefore requires an
 isolated loopback-only stack with no existing players online; the script enforces both conditions
 and requires the explicit `MC_E2E_ALLOW_EMPTY_LOOPBACK=1` opt-in.
+Any changed preferences are also reset in `finally` if an assertion fails. Set
+`MC_E2E_FORCE_FAILURE_AFTER_PREFERENCES=1` to intentionally fail after preference changes and
+verify that cleanup path; the process should exit nonzero after logging the reset confirmations.
 
 Provide exact `hello` and `Visit https://example.org/?x=1&a=2&b=3#abc` phrase mappings so this
 protocol/rendering test does not require an external translation API or credentials:
@@ -91,7 +94,9 @@ To exercise the actual Gemini API, use `network-gemini-e2e.js` on the same isola
 setting `translation.provider: gemini` and making the configured API-key environment variable
 available to both Paper JVMs. The test sends one short synthetic English sentence, then verifies
 that the Japanese translation and gray original arrive exactly once. It refuses non-loopback hosts
-and online players, and it does not print or persist the API key.
+and online players, and it does not print or persist the API key. Its `finally` cleanup also restores
+changed preferences after assertion failures. `MC_E2E_FORCE_FAILURE_AFTER_PREFERENCES=1` exercises
+that cleanup without making a provider request.
 
 ## Automated LunaBridge external-publish API E2E
 

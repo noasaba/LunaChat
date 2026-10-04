@@ -9,6 +9,10 @@ const url = 'https://example.org/?x=1&a=2&b=3#abc';
 const urlPhrase = `Visit ${url}`;
 const clients = [];
 const received = new Map();
+const dirtyPreferences = new Map([
+  [receiverName, new Set()],
+  [senderName, new Set()]
+]);
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -93,6 +97,32 @@ async function assertCount(username, fromIndex, predicate, expected, description
   assert(actual === expected, `${description}: received ${actual} matching chat packets; expected ${expected}`);
 }
 
+async function cleanupPreferences() {
+  const cleanupSteps = [
+    { username: receiverName, preference: 'translation', command: '/lunachat translate off',
+      confirmation: '受信翻訳をOFFにしました' },
+    { username: receiverName, preference: 'locale', command: '/lunachat locale reset',
+      confirmation: '翻訳先言語をMinecraftクライアント設定に戻しました' },
+    { username: senderName, preference: 'locale', command: '/lunachat locale reset',
+      confirmation: '翻訳先言語をMinecraftクライアント設定に戻しました' }
+  ];
+  for (const step of cleanupSteps) {
+    if (!dirtyPreferences.get(step.username).has(step.preference)) continue;
+    const client = clients.find((candidate) => candidate._lcUsername === step.username
+      && candidate._lcConnected && !candidate._lcExpectedEnd && !candidate._lcFailure);
+    if (!client) continue;
+    const cursor = received.get(step.username).length;
+    try {
+      client.chat(step.command);
+      await waitFor(step.username, cursor, (entry) => entry.raw.includes(step.confirmation),
+        `cleanup ${step.preference}`, 4000);
+      dirtyPreferences.get(step.username).delete(step.preference);
+    } catch (failure) {
+      console.warn(`CLEANUP_WARNING ${step.username} ${step.preference}: ${failure.message}`);
+    }
+  }
+}
+
 function collectOpenUrls(value, urls = []) {
   if (typeof value === 'string') {
     const trimmed = value.trim();
@@ -142,18 +172,25 @@ async function main() {
   assert(networkStatus.raw.includes('READY'), `Paper network edge is not READY: ${networkStatus.raw}`);
 
   cursor = received.get(receiverName).length;
+  dirtyPreferences.get(receiverName).add('translation');
   receiver.chat('/lunachat translate on');
   await waitFor(receiverName, cursor, (entry) => entry.raw.includes('受信翻訳をON'), 'translation-enable confirmation');
   cursor = received.get(receiverName).length;
+  dirtyPreferences.get(receiverName).add('locale');
   receiver.chat('/lunachat locale ja');
   await waitFor(receiverName, cursor,
     (entry) => entry.raw.includes('翻訳先言語を ja に設定しました'),
     'Japanese locale confirmation');
   cursor = received.get(senderName).length;
+  dirtyPreferences.get(senderName).add('locale');
   sender.chat('/lunachat locale en');
   await waitFor(senderName, cursor,
     (entry) => entry.raw.includes('翻訳先言語を en に設定しました'),
     'English locale confirmation');
+
+  if (process.env.MC_E2E_FORCE_FAILURE_AFTER_PREFERENCES === '1') {
+    throw new Error('intentional failpoint after changing translation preferences');
+  }
 
   const helloCursor = received.get(receiverName).length;
   const senderHelloCursor = received.get(senderName).length;
@@ -186,14 +223,17 @@ async function main() {
   receiver.chat('/lunachat translate off');
   await waitFor(receiverName, cursor,
     (entry) => entry.raw.includes('受信翻訳をOFFにしました'), 'receiver preference cleanup');
+  dirtyPreferences.get(receiverName).delete('translation');
   cursor = received.get(receiverName).length;
   receiver.chat('/lunachat locale reset');
   await waitFor(receiverName, cursor,
     (entry) => entry.raw.includes('翻訳先言語をMinecraftクライアント設定に戻しました'), 'receiver locale cleanup');
+  dirtyPreferences.get(receiverName).delete('locale');
   cursor = received.get(senderName).length;
   sender.chat('/lunachat locale reset');
   await waitFor(senderName, cursor,
     (entry) => entry.raw.includes('翻訳先言語をMinecraftクライアント設定に戻しました'), 'sender locale cleanup');
+  dirtyPreferences.get(senderName).delete('locale');
 
   assertClientsHealthy();
   console.log(`RESULT ${JSON.stringify({ translatedOnce: true, fallbackOnce: true,
@@ -204,6 +244,7 @@ main().catch((error) => {
   console.error(`E2E_FAILURE ${error.stack || error}`);
   process.exitCode = 1;
 }).finally(async () => {
+  await cleanupPreferences();
   await sleep(250);
   clients.forEach((client) => {
     client._lcExpectedEnd = true;
