@@ -69,18 +69,21 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private static final int MAX_PENDING_PREFERENCE_PUSHES = 4096;
     private static final int MAX_PENDING_PREFERENCE_OPERATIONS = 1024;
     private record PreferencePushKey(String node, UUID owner) {}
+    private long preferencePushOrder;
     private static final class PendingPreferencePush {
         private final UUID id;
         private final UUID operationId;
+        private final long order;
         private PreferencePushKey key;
-        private final PlayerPreferencesCodec.Preferences preferences;
+        private PlayerPreferencesCodec.Preferences preferences;
         private final Instant expires;
         private Instant nextAttempt;
         private int attempts;
-        private PendingPreferencePush(UUID id, UUID operationId, PreferencePushKey key,
+        private PendingPreferencePush(UUID id, UUID operationId, long order, PreferencePushKey key,
                 PlayerPreferencesCodec.Preferences preferences, Instant expires, Instant nextAttempt) {
             this.id = id;
             this.operationId = operationId;
+            this.order = order;
             this.key = key;
             this.preferences = preferences;
             this.expires = expires;
@@ -92,7 +95,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         private final UUID sessionId;
         private final long epoch;
         private final UUID requestId;
-        private final PlayerPreferencesCodec.State response;
+        private PlayerPreferencesCodec.State response;
         private final Set<UUID> awaiting;
         private final Instant expires;
         private boolean failed;
@@ -507,7 +510,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             }
         }
         Instant expires = now.plus(PREFERENCE_PUSH_TIMEOUT);
-        pendingPreferencePushes.put(id, new PendingPreferencePush(id, operationId, key, value,
+        pendingPreferencePushes.put(id, new PendingPreferencePush(id, operationId, ++preferencePushOrder, key, value,
                 expires, now));
         return id;
     }
@@ -572,21 +575,30 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     .map(server -> server.getServerInfo().getName()).orElse(null);
             if (currentNode == null) continue;
             if (!currentNode.equals(push.key.node())) {
-                activePreferencePushes.remove(push.key, push.id);
                 PreferencePushKey nextKey = new PreferencePushKey(currentNode, push.key.owner());
-                UUID supersededId = activePreferencePushes.put(nextKey, push.id);
-                if (supersededId != null && !supersededId.equals(push.id)) {
-                    PendingPreferencePush superseded = pendingPreferencePushes.remove(supersededId);
-                    if (superseded != null) {
-                        PendingPreferenceOperation oldOperation = pendingPreferenceOperations.get(superseded.operationId);
-                        if (oldOperation != null) {
-                            oldOperation.failed = true;
-                            oldOperation.awaiting.remove(supersededId);
-                            if (oldOperation.awaiting.isEmpty()) finishPlayerPreferenceOperation(oldOperation, true, now);
-                        }
+                PlayerPreferencesCodec.Preferences latest = playerPreferenceStore.get(push.key.owner());
+                UUID supersededId = activePreferencePushes.get(nextKey);
+                PendingPreferencePush superseded = supersededId == null || supersededId.equals(push.id)
+                        ? null : pendingPreferencePushes.get(supersededId);
+                if (superseded != null) {
+                    // The destination may already have a push from a newer
+                    // preference mutation. Keep the newer operation's ID and
+                    // ACK contract, but refresh its payload from the durable
+                    // authority store so it cannot deliver a stale snapshot.
+                    if (superseded.order > push.order) {
+                        refreshPlayerPreferencePush(superseded, latest);
+                        retirePlayerPreferencePush(push, now);
+                        continue;
                     }
+                    retirePlayerPreferencePush(superseded, now);
+                } else if (supersededId != null && !supersededId.equals(push.id)) {
+                    // Repair an orphaned key defensively before rehoming.
+                    activePreferencePushes.remove(nextKey, supersededId);
                 }
+                activePreferencePushes.remove(push.key, push.id);
                 push.key = nextKey;
+                refreshPlayerPreferencePush(push, latest);
+                activePreferencePushes.put(nextKey, push.id);
                 push.nextAttempt = now;
             }
             if (!push.nextAttempt.isAfter(now)) attemptPlayerPreferencePush(push, now);
@@ -621,6 +633,27 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private synchronized void removePlayerPreferencePush(UUID id) {
         PendingPreferencePush removed = pendingPreferencePushes.remove(id);
         if (removed != null) activePreferencePushes.remove(removed.key, id);
+    }
+
+    /** Retires a superseded push without letting its operation report success. */
+    private synchronized void retirePlayerPreferencePush(PendingPreferencePush push, Instant now) {
+        if (!pendingPreferencePushes.containsKey(push.id)) return;
+        removePlayerPreferencePush(push.id);
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.failed = true;
+            operation.awaiting.remove(push.id);
+            if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, true, now);
+        }
+    }
+
+    private void refreshPlayerPreferencePush(PendingPreferencePush push,
+            PlayerPreferencesCodec.Preferences latest) {
+        push.preferences = latest;
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.response = new PlayerPreferencesCodec.State(operation.response.status(), latest);
+        }
     }
 
     private synchronized void completePlayerPreferencePush(PendingPreferencePush push, Instant now) {

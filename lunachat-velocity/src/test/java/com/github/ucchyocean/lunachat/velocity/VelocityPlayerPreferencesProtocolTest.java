@@ -308,6 +308,178 @@ class VelocityPlayerPreferencesProtocolTest {
         }
     }
 
+    @Test void migratingPendingPreferencePushUsesLatestStateAndKeepsNewerDestinationOperation() throws Exception {
+        UUID owner = UUID.randomUUID();
+        UUID actorOnB = UUID.randomUUID();
+        UUID firstIgnored = UUID.randomUUID();
+        UUID secondIgnored = UUID.randomUUID();
+        UUID thirdIgnored = UUID.randomUUID();
+        AtomicReference<String> ownerServer = new AtomicReference<>("backend-a");
+        ServerInfo infoA = new ServerInfo("backend-a", new InetSocketAddress("127.0.0.1", 25565));
+        ServerInfo infoB = new ServerInfo("backend-b", new InetSocketAddress("127.0.0.1", 25566));
+        ServerConnection connectionA = stub(ServerConnection.class, (method, args) ->
+                method.getName().equals("getServerInfo") ? infoA : defaultValue(method.getReturnType()));
+        ServerConnection connectionB = stub(ServerConnection.class, (method, args) ->
+                method.getName().equals("getServerInfo") ? infoB : defaultValue(method.getReturnType()));
+        com.velocitypowered.api.proxy.Player ownerPlayer = stub(com.velocitypowered.api.proxy.Player.class,
+                (method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> owner;
+                    case "getUsername" -> "Owner";
+                    case "isActive" -> true;
+                    case "getCurrentServer" -> Optional.of(ownerServer.get().equals("backend-a")
+                            ? connectionA : connectionB);
+                    default -> defaultValue(method.getReturnType());
+                });
+        com.velocitypowered.api.proxy.Player actorPlayer = stub(com.velocitypowered.api.proxy.Player.class,
+                (method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> actorOnB;
+                    case "getUsername" -> "Actor";
+                    case "isActive" -> true;
+                    case "getCurrentServer" -> Optional.of(connectionB);
+                    default -> defaultValue(method.getReturnType());
+                });
+        List<com.velocitypowered.api.proxy.Player> onlinePlayers = List.of(ownerPlayer, actorPlayer);
+        MinecraftChannelIdentifier channel = MinecraftChannelIdentifier.create(
+                "lunachat", "network_v" + NetworkProtocol.VERSION);
+        SecureFrameCodec secure = new SecureFrameCodec(NetworkProtocol.VERSION, new byte[32],
+                new ReplayWindow(128), Clock.systemUTC());
+        List<SecureFrame> sent = new ArrayList<>();
+        List<SecureFrame> attemptsA = new ArrayList<>();
+        List<SecureFrame> attemptsB = new ArrayList<>();
+        List<RegisteredServer> backends = List.of(registered(infoA, sent, attemptsA, secure),
+                registered(infoB, sent, attemptsB, secure));
+        ProxyServer proxy = stub(ProxyServer.class, (method, args) -> switch (method.getName()) {
+            case "getAllServers" -> backends;
+            case "getAllPlayers" -> onlinePlayers;
+            case "getServer" -> backends.stream()
+                    .filter(server -> server.getServerInfo().getName().equals(args[0])).findFirst();
+            case "getPlayer" -> onlinePlayers.stream()
+                    .filter(online -> online.getUniqueId().equals(args[0])).findFirst();
+            default -> defaultValue(method.getReturnType());
+        });
+
+        try (VelocityNetworkAuthority authority = new VelocityNetworkAuthority(proxy,
+                LoggerFactory.getLogger(getClass()), channel, new AuthorityChannelStore(directory),
+                new byte[32], 32, 128)) {
+            UUID sessionA = UUID.randomUUID();
+            send(authority, secure, channel, infoA, sessionA, 1, FrameType.HELLO, null, new byte[0]);
+            SecureFrame catalogA = sent.stream().filter(frame -> frame.type() == FrameType.STATE)
+                    .findFirst().orElseThrow();
+            send(authority, secure, channel, infoA, sessionA, 2, FrameType.STATE, null, catalogA.payload());
+
+            UUID sessionB = UUID.randomUUID();
+            send(authority, secure, channel, infoB, sessionB, 1, FrameType.HELLO, null, new byte[0]);
+            SecureFrame catalogB = sent.stream().filter(frame -> frame.type() == FrameType.STATE)
+                    .reduce((first, last) -> last).orElseThrow();
+            send(authority, secure, channel, infoB, sessionB, 2, FrameType.STATE, null, catalogB.payload());
+
+            PlayerPreferencesCodec codec = new PlayerPreferencesCodec();
+
+            // An older admin update queues a push on A while the owner is there.
+            UUID oldOperation = UUID.randomUUID();
+            int beforeOldOperation = sent.size();
+            send(authority, secure, channel, infoB, sessionB, 3, FrameType.PLAYER_PREFERENCES_SET,
+                    oldOperation, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminIgnore(
+                            owner, firstIgnored, true)));
+            SecureFrame oldPush = preferencePush(sent, codec, oldOperation, owner, beforeOldOperation);
+            assertEquals(Set.of(firstIgnored), codec.decodeState(oldPush.payload())
+                    .preferences().adminIgnoredPlayers());
+
+            // A newer update queues a destination push on B with both changes.
+            ownerServer.set("backend-b");
+            UUID newOperation = UUID.randomUUID();
+            int beforeNewOperation = sent.size();
+            send(authority, secure, channel, infoA, sessionA, 3, FrameType.PLAYER_PREFERENCES_SET,
+                    newOperation, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminIgnore(
+                            owner, secondIgnored, true)));
+            SecureFrame newPush = preferencePush(sent, codec, newOperation, owner, beforeNewOperation);
+            assertEquals(Set.of(firstIgnored, secondIgnored), codec.decodeState(newPush.payload())
+                    .preferences().adminIgnoredPlayers());
+
+            // A local update on B is answered directly and creates no push,
+            // but it is now the durable state that any rehomed push must carry.
+            UUID latestLocalOperation = UUID.randomUUID();
+            send(authority, secure, channel, infoB, sessionB, 4, FrameType.PLAYER_PREFERENCES_SET,
+                    latestLocalOperation, codec.encodeMutation(PlayerPreferencesCodec.Mutation.translationLanguage(
+                            owner, "en")));
+            assertEquals("OK", response(sent, codec, latestLocalOperation).status());
+
+            // The delayed A push now follows the owner to B and collides with
+            // the newer B push. The newer logical operation must remain active.
+            authority.tick(Instant.now().plusSeconds(2));
+            assertEquals("PARTIAL", response(sent, codec, oldOperation).status(),
+                    "the superseded old operation must not report success");
+            assertTrue(sent.stream().noneMatch(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                    && newOperation.equals(frame.logicalMessageId())),
+                    "the newer operation must still wait for the surviving destination push ACK");
+            assertTrue(attemptsB.stream().noneMatch(frame -> oldPush.logicalMessageId().equals(frame.logicalMessageId())),
+                    "an old push must not replace the newer push at its destination");
+            SecureFrame retriedNewPush = attemptsB.stream()
+                    .filter(frame -> newPush.logicalMessageId().equals(frame.logicalMessageId()))
+                    .reduce((first, last) -> last).orElseThrow();
+            assertNotEquals(newPush.frameId(), retriedNewPush.frameId(),
+                    "retry must retain logical identity while using a new frame identity");
+            assertEquals(Set.of(firstIgnored, secondIgnored), codec.decodeState(retriedNewPush.payload())
+                    .preferences().adminIgnoredPlayers());
+            assertEquals("en", codec.decodeState(retriedNewPush.payload())
+                    .preferences().translationLanguage(),
+                    "the surviving destination push must carry the latest durable state");
+
+            // A delayed ACK from A is ignored after rehoming; B's ACK completes
+            // only the newer operation.
+            send(authority, secure, channel, infoA, sessionA, 4, FrameType.PLAYER_PREFERENCES_ACK,
+                    oldPush.logicalMessageId(), "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            send(authority, secure, channel, infoB, sessionB, 5, FrameType.PLAYER_PREFERENCES_ACK,
+                    newPush.logicalMessageId(), "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            PlayerPreferencesCodec.State collisionCompleted = response(sent, codec, newOperation);
+            assertEquals("OK", collisionCompleted.status());
+            assertEquals("en", collisionCompleted.preferences().translationLanguage(),
+                    "the newer operation's response must also reflect its refreshed snapshot");
+
+            // Also cover a rehome with no destination push: a later local
+            // mutation is returned immediately on B, and the old queued push
+            // must be refreshed from the durable store before retrying there.
+            ownerServer.set("backend-a");
+            UUID rehomeOperation = UUID.randomUUID();
+            int beforeRehomeOperation = sent.size();
+            send(authority, secure, channel, infoB, sessionB, 6, FrameType.PLAYER_PREFERENCES_SET,
+                    rehomeOperation, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminIgnore(
+                            owner, thirdIgnored, true)));
+            SecureFrame rehomePush = preferencePush(sent, codec, rehomeOperation, owner, beforeRehomeOperation);
+            ownerServer.set("backend-b");
+            UUID localOperation = UUID.randomUUID();
+            send(authority, secure, channel, infoB, sessionB, 7, FrameType.PLAYER_PREFERENCES_SET,
+                    localOperation, codec.encodeMutation(PlayerPreferencesCodec.Mutation.translationLanguage(
+                            owner, "ja")));
+            assertEquals("OK", response(sent, codec, localOperation).status());
+
+            authority.tick(Instant.now().plusSeconds(2));
+            SecureFrame rehomedPush = attemptsB.stream()
+                    .filter(frame -> rehomePush.logicalMessageId().equals(frame.logicalMessageId()))
+                    .reduce((first, last) -> last).orElseThrow();
+            PlayerPreferencesCodec.Preferences latest = codec.decodeState(rehomedPush.payload()).preferences();
+            assertEquals(Set.of(firstIgnored, secondIgnored, thirdIgnored), latest.adminIgnoredPlayers());
+            assertEquals("ja", latest.translationLanguage());
+            send(authority, secure, channel, infoB, sessionB, 8, FrameType.PLAYER_PREFERENCES_ACK,
+                    rehomePush.logicalMessageId(), "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            PlayerPreferencesCodec.State completed = response(sent, codec, rehomeOperation);
+            assertEquals("OK", completed.status());
+            assertEquals("ja", completed.preferences().translationLanguage(),
+                    "the completing response must not restore the stale pre-migration state");
+        }
+    }
+
+    private static SecureFrame preferencePush(List<SecureFrame> frames, PlayerPreferencesCodec codec,
+            UUID operationId, UUID owner, int startIndex) throws Exception {
+        for (int i = startIndex; i < frames.size(); i++) {
+            SecureFrame frame = frames.get(i);
+            if (frame.type() != FrameType.PLAYER_PREFERENCES_STATE || frame.logicalMessageId() == null
+                    || operationId.equals(frame.logicalMessageId())) continue;
+            if (owner.equals(codec.decodeState(frame.payload()).preferences().owner())) return frame;
+        }
+        throw new AssertionError("preference push not found for owner " + owner);
+    }
+
     private static PlayerPreferencesCodec.State response(List<SecureFrame> sent,
             PlayerPreferencesCodec codec, UUID logicalId) throws Exception {
         return codec.decodeState(sent.stream().filter(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
