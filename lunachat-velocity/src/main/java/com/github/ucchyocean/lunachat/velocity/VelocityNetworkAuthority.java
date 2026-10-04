@@ -232,9 +232,14 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         for (String node : sessions.keySet()) sendState(node);
     }
     synchronized String statusLine() {
-        long synchronizedNodes = sessions.keySet().stream().filter(this::isCatalogSynchronized).count();
+        List<String> registeredNodes = proxy.getAllServers().stream()
+                .map(server -> server.getServerInfo().getName()).sorted().toList();
+        List<String> synchronizedNodes = registeredNodes.stream().filter(this::isCatalogSynchronized).toList();
+        List<String> unsynchronizedNodes = registeredNodes.stream().filter(node -> !isCatalogSynchronized(node)).toList();
         return "LunaChat authority READY: channels=" + store.snapshot().size() + ", connectedBackends="
-                + sessions.size() + ", synchronizedBackends=" + synchronizedNodes + ", revision=" + memberships.snapshot().revision();
+                + sessions.size() + ", synchronizedBackends=" + synchronizedNodes.size() + ", synchronizedNodes="
+                + synchronizedNodes + ", unsynchronizedNodes=" + unsynchronizedNodes + ", revision="
+                + memberships.snapshot().revision();
     }
     private void refreshAuthority() throws IOException {
         memberships.refreshCatalog(store.snapshot(), store.settings());
@@ -747,19 +752,30 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         pendingExternal.put(canonical.messageId(), pending);
         int committed = 0;
         Instant now = Instant.now();
-        for (Map.Entry<String, ReliableOutbox> entry : outboxes.entrySet()) {
-            if (isCatalogSynchronized(entry.getKey())
-                    && entry.getValue().offer(canonical.messageId(), encodeRoutedMessage(canonical, sourceLanguage),
-                            canonical.expiresAt(), now)) committed++;
+        boolean hasSynchronizedBackend = outboxes.keySet().stream().anyMatch(this::isCatalogSynchronized);
+        if (hasSynchronizedBackend) {
+            byte[] payload = encodeRoutedMessage(canonical, sourceLanguage);
+            List<String> rejectedBackends = new ArrayList<>();
+            for (Map.Entry<String, ReliableOutbox> entry : outboxes.entrySet()) {
+                // Include cold backends in bounded coverage; tick() waits for
+                // their session/catalog handshake before attempting delivery.
+                if (entry.getValue().offer(canonical.messageId(), payload, canonical.expiresAt(), now)) {
+                    committed++;
+                } else {
+                    rejectedBackends.add(entry.getKey());
+                }
+            }
+            if (!rejectedBackends.isEmpty()) {
+                logger.warn("External message {} admitted with partial backend coverage ({}/{}); rejected backends={}",
+                        canonical.messageId(), committed, outboxes.size(), rejectedBackends.stream().sorted().toList());
+            }
         }
+        if (!hasSynchronizedBackend) logger.debug(
+                "External message {} unavailable because no backend is synchronized: {}",
+                canonical.messageId(), outboxes.keySet().stream().sorted().toList());
         if (committed == 0) {
             pendingExternal.remove(canonical.messageId(), pending);
             completion.complete(null);
-        } else {
-            if (committed < outboxes.size()) {
-                logger.warn("External message {} admitted with partial backend coverage ({}/{})",
-                        canonical.messageId(), committed, outboxes.size());
-            }
         }
         return completion;
     }
@@ -797,8 +813,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         byte[] payload = encodeRoutedMessage(canonical, sourceLanguage);
         Instant now = Instant.now();
         outboxes.forEach((node, outbox) -> {
-            if (!node.equals(sourceNode) && isCatalogSynchronized(node)
-                    && !outbox.offer(canonical.messageId(), payload, canonical.expiresAt(), now)) {
+            if (!node.equals(sourceNode) && !outbox.offer(canonical.messageId(), payload, canonical.expiresAt(), now)) {
                 logger.warn("Network outbox for {} rejected logical message {}", node, canonical.messageId());
             }
         });

@@ -187,6 +187,70 @@ class VelocityExternalPublishTest {
         }
     }
 
+    @Test void externalPublishWaitsForColdBackendCatalogHandshake() throws Exception {
+        try (Harness harness = new Harness(2)) {
+            harness.hello("backend-a");
+            harness.sent.clear();
+            ExternalMessageRequest request = new ExternalMessageRequest(harness.channel.id(),
+                    new ExternalMessageIdentity("lunabridge:discord", "cold-backend"),
+                    new MessageAuthor.External("lunabridge:discord", "user", "User"),
+                    "hello", Instant.now(), Duration.ofMinutes(5));
+            var result = harness.authority.runtime().messages().publishExternal(request).toCompletableFuture();
+
+            harness.awaitDeliveries(1);
+            SecureFrame firstDelivery = harness.sent.stream().filter(frame -> frame.type() == FrameType.MESSAGE)
+                    .findFirst().orElseThrow();
+            assertEquals(1, harness.outboxSize("backend-b"),
+                    "a cold backend's bounded outbox must retain the message before its catalog handshake");
+            assertFalse(result.isDone());
+
+            harness.hello("backend-b");
+            harness.authority.tick();
+            List<SecureFrame> deliveries = harness.sent.stream()
+                    .filter(frame -> frame.type() == FrameType.MESSAGE).toList();
+            assertEquals(2, deliveries.size(), "the cold backend receives the queued message after synchronization");
+            assertEquals(firstDelivery.logicalMessageId(), deliveries.getLast().logicalMessageId());
+
+            harness.ack("backend-a", harness.messages.decode(firstDelivery.payload()));
+            assertEquals(PublishStatus.ACCEPTED, result.get(2, TimeUnit.SECONDS).status());
+        }
+    }
+
+    @Test void authorityStatusNamesColdBackends() throws Exception {
+        try (Harness harness = new Harness(2)) {
+            harness.hello("backend-a");
+
+            String status = harness.authority.statusLine();
+
+            assertTrue(status.contains("synchronizedNodes=[backend-a]"));
+            assertTrue(status.contains("unsynchronizedNodes=[backend-b]"));
+        }
+    }
+
+    @Test void acceptedMinecraftMessageWaitsForColdBackendCatalogHandshake() throws Exception {
+        try (Harness harness = new Harness(2)) {
+            harness.hello("backend-a");
+            harness.sent.clear();
+            AcceptedMessage message = harness.minecraftMessage("backend-a", "hello");
+            harness.message("backend-a", message);
+
+            for (int attempt = 0; attempt < 100 && harness.outboxSize("backend-b") == 0; attempt++) {
+                Thread.sleep(5L);
+            }
+            assertEquals(1, harness.outboxSize("backend-b"),
+                    "accepted cross-backend chat must be retained until the cold backend synchronizes");
+
+            harness.hello("backend-b");
+            harness.authority.tick();
+            SecureFrame delivery = harness.sent.stream().filter(frame -> frame.type() == FrameType.MESSAGE)
+                    .findFirst().orElseThrow();
+            assertEquals(message.messageId(), delivery.logicalMessageId());
+            AcceptedMessage decoded = harness.messages.decode(delivery.payload());
+            assertEquals(message.messageId(), decoded.messageId());
+            assertEquals(message.content(), decoded.content());
+        }
+    }
+
     @Test void messageBeforeCatalogAckDoesNotDestroySessionAndRetryIsAccepted() throws Exception {
         try (Harness harness = new Harness(1)) {
             harness.helloClaiming("backend-a", "");

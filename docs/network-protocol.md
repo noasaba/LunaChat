@@ -55,11 +55,16 @@ unknown protocol, node/session mismatch, malformed payload, and stale time
 windows close that backend session (fail closed).
 
 All replay windows, receipts, inbound render stages, and per-backend outboxes
-are bounded. Entries expire. No offline queue is unbounded. Plugin messaging
-uses an online player as carrier; a cold/empty backend retains only its bounded
-Velocity outbox until a player creates a backend connection and handshake.
-This transport does not promise immediate delivery to a backend with no active
-server connection.
+are bounded. Entries expire. No offline queue is unbounded. When at least one
+backend is synchronized, a publish is retained in each backend's outbox,
+including cold backends that still need their first catalog handshake. Plugin
+messaging uses an online player as carrier; a cold/empty backend retains only
+its bounded Velocity outbox until a player creates a backend connection and
+handshake. A failed local plugin-message send does not consume the delivery ACK
+retry budget. This transport does not promise immediate delivery to a backend
+with no active server connection. If no backend is synchronized, an external
+publish returns `UNAVAILABLE` rather than being admitted without any possible
+acceptance ACK.
 
 Private messages use `PRIVATE_REQUEST`, `PRIVATE_DELIVERY`, `PRIVATE_ACK`, and
 `PRIVATE_RESULT`. They are bounded, UUID-addressed, deduplicated by logical

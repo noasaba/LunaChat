@@ -130,6 +130,25 @@ production proxy. This verifies LunaBridge's API contract and network delivery,
 but not Discord gateway connectivity or LunaBridge's retry scheduler; those
 remain separate external integration checks.
 
+`network-bridge-cold-backend-e2e.js` checks that an external API publish is
+retained for a backend that has not established its Velocity catalog session
+yet, then delivered once after that Paper backend's first player connects. It
+requires the same isolated loopback stack and test-only Velocity driver. Before
+running it, ensure the stack has no online users and restart Velocity to clear
+its in-memory Paper sessions; leave Paper-2 running but empty. Do not connect the
+observer until the script asks it to join. The publisher is the only player
+when LunaBridge's API publish occurs. The script polls `/lunachat status` until
+the required Paper edge reports a synchronized authority catalog.
+
+```sh
+NODE_PATH=/path/to/mctest/client/node_modules \
+MC_HOST=127.0.0.1 \
+MC_PORT=28577 \
+MC_TEST_STATE=/path/to/isolated/.mctest/state.json \
+MC_E2E_CHANNEL_ID=00000000-0000-0000-0000-000000000000 \
+node integration-tests/network-bridge-cold-backend-e2e.js
+```
+
 ## Automated tell-candidate presence E2E
 
 `network-tell-completion-e2e.js` sends the Minecraft protocol's tab-completion
