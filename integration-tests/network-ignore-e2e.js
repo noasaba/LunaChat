@@ -22,6 +22,10 @@ function connect(username) {
     const client = mc.createClient({ host, port, username, auth: 'offline', version });
     clients.push(client);
     received.set(username, []);
+    client._lcE2EUsername = username;
+    client._lcE2EConnected = false;
+    client._lcE2EExpectedEnd = false;
+    client._lcE2EFailure = null;
     const timeout = setTimeout(() => reject(new Error(`${username} login timed out`)), 25000);
     const capture = (kind, packet) => {
       const entry = { kind, raw: JSON.stringify(packet) };
@@ -33,17 +37,25 @@ function connect(username) {
     }
     client.on('state', (next) => {
       if (next === mc.states.PLAY) {
+        client._lcE2EConnected = true;
         clearTimeout(timeout);
         resolve(client);
       }
     });
     client.on('error', (error) => {
-      if (!client._lcE2EConnected) reject(error);
+      if (!client._lcE2EConnected) {
+        clearTimeout(timeout);
+        reject(error);
+      } else {
+        client._lcE2EFailure = error;
+      }
       console.error(`CLIENT_ERROR ${username} ${error.message}`);
     });
-    client.on('end', (reason) => console.log(`CLIENT_END ${username} ${reason || ''}`));
-    client.once('state', (next) => {
-      if (next === mc.states.PLAY) client._lcE2EConnected = true;
+    client.on('end', (reason) => {
+      if (client._lcE2EConnected && !client._lcE2EExpectedEnd) {
+        client._lcE2EFailure = new Error(`connection ended unexpectedly: ${reason || 'no reason'}`);
+      }
+      console.log(`CLIENT_END ${username} ${reason || ''}`);
     });
   });
 }
@@ -52,13 +64,46 @@ function hasMessage(username, fromIndex, needle) {
   return (received.get(username) || []).slice(fromIndex).some((entry) => entry.raw.includes(needle));
 }
 
+function countMessages(username, fromIndex, needle) {
+  return (received.get(username) || []).slice(fromIndex).filter((entry) => entry.raw.includes(needle)).length;
+}
+
+function assertClientsHealthy() {
+  for (const client of clients) {
+    assert(client._lcE2EConnected, `${client._lcE2EUsername} is not connected`);
+    assert(!client._lcE2EFailure,
+      `${client._lcE2EUsername} connection failed: ${client._lcE2EFailure && client._lcE2EFailure.message}`);
+  }
+}
+
 async function waitFor(username, fromIndex, needle, label, timeout = 10000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
+    assertClientsHealthy();
     if (hasMessage(username, fromIndex, needle)) return;
     await sleep(100);
   }
   throw new Error(`${label}: ${username} did not receive expected text ${needle}`);
+}
+
+async function assertMessageCount(username, fromIndex, needle, expected, label, settleMillis = 1500) {
+  const end = Date.now() + settleMillis;
+  while (Date.now() < end) {
+    assertClientsHealthy();
+    await sleep(100);
+  }
+  const actual = countMessages(username, fromIndex, needle);
+  assert(actual === expected,
+    `${label}: ${username} received ${actual} matching messages; expected ${expected}`);
+}
+
+async function waitForSilence(username, fromIndex, needle, label, duration = 1500) {
+  const end = Date.now() + duration;
+  while (Date.now() < end) {
+    assertClientsHealthy();
+    assert(!hasMessage(username, fromIndex, needle), `${label}: ${username} received hidden text ${needle}`);
+    await sleep(100);
+  }
 }
 
 function assert(condition, message) {
@@ -165,23 +210,25 @@ async function main() {
     const viewerCursor = received.get(names.viewer).length;
     await runAs('paper-2', names.sender, `tell ${names.viewer} ${hiddenMarker}`);
     await waitFor(names.sender, senderCursor, hiddenMarker, 'successful private-message sender echo');
-    await sleep(1500);
-    assert(!hasMessage(names.viewer, viewerCursor, hiddenMarker),
-      'ignored private message was visible to the viewer');
+    await assertMessageCount(names.sender, senderCursor, hiddenMarker, 1, 'private-message sender echo');
+    await waitForSilence(names.viewer, viewerCursor, hiddenMarker, 'ignored private message');
 
     const visibleMarker = `IGNORE-OTHER-RECIPIENT-${Date.now()}`;
     const observerCursor = received.get(names.observer).length;
     await runAs('paper-2', names.sender, `tell ${names.observer} ${visibleMarker}`);
     await waitFor(names.observer, observerCursor, visibleMarker, 'private message to a non-ignoring recipient');
+    await assertMessageCount(names.observer, observerCursor, visibleMarker, 1,
+      'private message to a non-ignoring recipient');
 
     const hiddenChatMarker = `IGNORE-CHAT-HIDDEN-${Date.now()}`;
     const observerChatCursor = received.get(names.observer).length;
     const viewerChatCursor = received.get(names.viewer).length;
     await runChat('paper-2', names.sender, hiddenChatMarker);
     await waitFor(names.observer, observerChatCursor, hiddenChatMarker, 'chat visible to a different recipient');
-    await sleep(1000);
-    assert(!hasMessage(names.viewer, viewerChatCursor, hiddenChatMarker),
-      'ignored network chat was visible to the viewer');
+    await assertMessageCount(names.observer, observerChatCursor, hiddenChatMarker, 1,
+      'network chat to a different recipient');
+    await waitForSilence(names.viewer, viewerChatCursor, hiddenChatMarker, 'ignored network chat');
+    assertClientsHealthy();
 
     console.log(`RESULT ${JSON.stringify({ phase, ignoreListed: true, ignoredPrivateHidden: true,
       otherRecipientUnaffected: true, ignoredNetworkChatHidden: true, hiddenMarker, visibleMarker,
@@ -196,9 +243,10 @@ async function main() {
     const viewerCursor = received.get(names.viewer).length;
     await runAs('paper-2', names.sender, `tell ${names.viewer} ${hiddenMarker}`);
     await waitFor(names.sender, senderCursor, hiddenMarker, 'successful persisted private-message sender echo');
-    await sleep(1500);
-    assert(!hasMessage(names.viewer, viewerCursor, hiddenMarker),
-      'persisted ignore did not suppress a private message after Velocity restart');
+    await assertMessageCount(names.sender, senderCursor, hiddenMarker, 1,
+      'persisted private-message sender echo');
+    await waitForSilence(names.viewer, viewerCursor, hiddenMarker,
+      'persisted ignore after Velocity restart');
 
     const hiddenChatMarker = `IGNORE-CHAT-PERSISTED-${Date.now()}`;
     const observerChatCursor = received.get(names.observer).length;
@@ -206,9 +254,10 @@ async function main() {
     await runChat('paper-2', names.sender, hiddenChatMarker);
     await waitFor(names.observer, observerChatCursor, hiddenChatMarker,
       'network chat after Velocity restart to a different recipient');
-    await sleep(1000);
-    assert(!hasMessage(names.viewer, viewerChatCursor, hiddenChatMarker),
-      'persisted ignore did not suppress network chat after Velocity restart');
+    await assertMessageCount(names.observer, observerChatCursor, hiddenChatMarker, 1,
+      'network chat after Velocity restart to a different recipient');
+    await waitForSilence(names.viewer, viewerChatCursor, hiddenChatMarker,
+      'persisted ignore after Velocity restart');
 
     cursor = received.get(names.viewer).length;
     await runAs('paper-1', names.viewer, `lunachat unignore ${names.sender}`);
@@ -219,12 +268,17 @@ async function main() {
     const viewerCursorAfterUnignore = received.get(names.viewer).length;
     await runAs('paper-2', names.sender, `tell ${names.viewer} ${visibleMarker}`);
     await waitFor(names.viewer, viewerCursorAfterUnignore, visibleMarker, 'private message after unignore');
+    await assertMessageCount(names.viewer, viewerCursorAfterUnignore, visibleMarker, 1,
+      'private message after unignore');
 
     const visibleChatMarker = `IGNORE-CHAT-REMOVED-${Date.now()}`;
     const viewerVisibleChatCursor = received.get(names.viewer).length;
     await runChat('paper-2', names.sender, visibleChatMarker);
     await waitFor(names.viewer, viewerVisibleChatCursor, visibleChatMarker,
       'network chat after unignore');
+    await assertMessageCount(names.viewer, viewerVisibleChatCursor, visibleChatMarker, 1,
+      'network chat after unignore');
+    assertClientsHealthy();
 
     console.log(`RESULT ${JSON.stringify({ phase, persistedAcrossVelocityRestart: true,
       remainedHiddenUntilUnignored: true, visibleAfterUnignore: true, ignoredNetworkChatHidden: true,
@@ -238,6 +292,9 @@ main().catch((error) => {
   process.exitCode = 1;
 }).finally(async () => {
   await sleep(300);
-  clients.forEach((client) => client.end());
+  clients.forEach((client) => {
+    client._lcE2EExpectedEnd = true;
+    client.end();
+  });
   setTimeout(() => process.exit(), 500);
 });

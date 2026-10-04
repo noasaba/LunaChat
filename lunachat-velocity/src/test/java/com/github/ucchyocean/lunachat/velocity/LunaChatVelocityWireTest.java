@@ -11,8 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class LunaChatVelocityWireTest {
     @Test
-    void currentChannelIsWire12AndOlderPreferenceWiresAreExplicitlyRejected() {
-        assertEquals("lunachat:network_v12", LunaChatVelocity.CHANNEL.getId());
+    void currentChannelIsWire13AndOlderPreferenceWiresAreExplicitlyRejected() {
+        assertEquals("lunachat:network_v13", LunaChatVelocity.CHANNEL.getId());
         var plugin = new LunaChatVelocity(null, LoggerFactory.getLogger(getClass()), null);
         ChannelMessageSource source = (ChannelMessageSource) java.lang.reflect.Proxy.newProxyInstance(
                 ChannelMessageSource.class.getClassLoader(), new Class<?>[]{ChannelMessageSource.class},
@@ -20,7 +20,7 @@ class LunaChatVelocityWireTest {
         ChannelMessageSink target = (ChannelMessageSink) java.lang.reflect.Proxy.newProxyInstance(
                 ChannelMessageSink.class.getClassLoader(), new Class<?>[]{ChannelMessageSink.class},
                 (proxy, method, args) -> null);
-        for (int oldVersion : new int[]{10, 11}) {
+        for (int oldVersion : new int[]{10, 11, 12}) {
             var oldWire = new PluginMessageEvent(source, target,
                     MinecraftChannelIdentifier.create("lunachat", "network_v" + oldVersion), new byte[0]);
             plugin.onPluginMessage(oldWire);

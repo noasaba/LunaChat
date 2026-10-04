@@ -471,6 +471,11 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                             preferenceLoads.remove(pending.owner());
                         }
                         pending.completion().complete(applied);
+                    } else if (frame.logicalMessageId() != null) {
+                        send(player, FrameType.PLAYER_PREFERENCES_ACK, frame.logicalMessageId(),
+                                ("OK".equals(applied.status()) ? "APPLIED" : "RETRY")
+                                        .getBytes(StandardCharsets.UTF_8),
+                                Instant.now().plusSeconds(10));
                     }
                 });
             } else if (frame.type() == FrameType.PRIVATE_DELIVERY && frame.logicalMessageId() != null && isReady()) {

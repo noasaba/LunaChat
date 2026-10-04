@@ -82,6 +82,9 @@ public final class AdminIgnoreCommand extends LunaChatSubCommand {
                     if (!"OK".equals(state.status())) {
                         if ("REJECTED".equals(state.status())) {
                             sender.sendMessage("§c" + args[2] + " はこのPaperサーバーに接続していないため変更できません。");
+                        } else if ("PARTIAL".equals(state.status())) {
+                            sender.sendMessage("§e設定はVelocityに保存しましたが、オンライン側への反映を確認できませんでした。"
+                                    + "対象者の再接続後に最新設定が読み込まれます。");
                         } else {
                             sender.sendMessage("§c設定を保存できませんでした（" + state.status()
                                     + "）。Velocityとの接続・同期状態を確認して再試行してください。");

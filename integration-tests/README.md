@@ -69,8 +69,11 @@ MC_PORT=28665 node integration-tests/network-ignore-e2e.js before-restart
 After it reports `RESULT`, restart only the isolated Velocity process (leave
 both Paper servers running), then run the same command with
 `after-restart`. The test logs synthetic chat packets and fails on any missing
-or unexpectedly visible marker. `MC_HOST`, `MC_VERSION`, and the three player
-names can be overridden with `MC_HOST`, `MC_VERSION`, `MC_IGNORE_VIEWER`,
-`MC_IGNORE_SENDER`, and `MC_IGNORE_OBSERVER` respectively. The test binds no
-additional service ports; it connects to Velocity and the stack's loopback
-RCON ports.
+or unexpectedly visible marker. It also fails if a client errors or disconnects
+during a phase, and verifies that visible marker messages arrive exactly once
+after a settling interval. This prevents a disconnected client from being
+mistaken for a successful ignore and catches duplicate delivery. `MC_HOST`,
+`MC_VERSION`, and the three player names can be overridden with `MC_HOST`,
+`MC_VERSION`, `MC_IGNORE_VIEWER`, `MC_IGNORE_SENDER`, and `MC_IGNORE_OBSERVER`
+respectively. The test binds no additional service ports; it connects to Velocity
+and the stack's loopback RCON ports.

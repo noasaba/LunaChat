@@ -29,6 +29,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Collection;
@@ -48,6 +49,11 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     private final TranslationService service;
     private final TranslationProfile profile;
     private final PlayerTranslationPreferences preferences;
+    private final Logger logger;
+    private final EnumMap<TranslationResult.Status, Long> lastFallbackWarningNanos =
+            new EnumMap<>(TranslationResult.Status.class);
+    private final EnumMap<TranslationResult.Status, Long> suppressedFallbackCounts =
+            new EnumMap<>(TranslationResult.Status.class);
     private volatile TranslationPhraseBook phraseBook;
 
     private static final class DeliveryQueue {
@@ -90,16 +96,22 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
             TranslationPhraseBook phraseBook) {
-        this(config, service, profile, phraseBook, PlayerTranslationPreferences.inMemory());
+        this(config, service, profile, phraseBook, PlayerTranslationPreferences.inMemory(), null);
     }
 
     PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
             TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences) {
+        this(config, service, profile, phraseBook, preferences, null);
+    }
+
+    PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
+            TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences, Logger logger) {
         this.config = config;
         this.service = service;
         this.profile = profile;
         this.phraseBook = phraseBook;
         this.preferences = preferences;
+        this.logger = logger;
     }
 
     static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger,
@@ -162,7 +174,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 }
                 default -> {
                     logger.warning("LunaChat translation is enabled but provider is unknown; messages remain untranslated.");
-                    return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences);
+                    return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences, logger);
                 }
             }
             TranslationCacheCapacities cacheCapacities = translationCacheCapacities(config);
@@ -193,11 +205,11 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                     + (requiresCredential(providerId) ? "configured" : "not required") + ")");
             return new PaperTranslationDispatcher(config, service,
                     new TranslationProfile(providerId, model, translationPromptVersion(providerId)),
-                    phraseBook, preferences);
+                    phraseBook, preferences, logger);
         } catch (RuntimeException invalid) {
             logger.warning("LunaChat translation could not initialize; messages remain untranslated ("
                     + invalid.getClass().getSimpleName() + ").");
-            return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences);
+            return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences, logger);
         }
     }
 
@@ -220,13 +232,13 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences) {
         logger.warning("LunaChat translation provider " + provider + " has no configured API key; "
                 + (phraseBook.isEmpty() ? "messages remain untranslated." : "only custom phrase mappings are active."));
-        return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences);
+        return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences, logger);
     }
 
     private static PaperTranslationDispatcher phrasesOnly(LunaChatConfig config, TranslationPhraseBook phraseBook,
-            PlayerTranslationPreferences preferences) {
+            PlayerTranslationPreferences preferences, Logger logger) {
         return new PaperTranslationDispatcher(config, null, null, phraseBook,
-                preferences == null ? PlayerTranslationPreferences.inMemory() : preferences);
+                preferences == null ? PlayerTranslationPreferences.inMemory() : preferences, logger);
     }
 
     private static TranslationPhraseBook loadPhraseBook(Logger logger) {
@@ -397,7 +409,40 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             return java.util.concurrent.CompletableFuture.completedFuture(
                     TranslationResult.original(body, TranslationResult.Status.FALLBACK_CLOSED));
         }
-        return service.translate(new TranslationRequest(body, source, target, profile));
+        return service.translate(new TranslationRequest(body, source, target, profile)).handle((result, failure) -> {
+            if (failure != null || result == null) {
+                reportFallback(TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
+                return TranslationResult.original(body, TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
+            }
+            reportFallback(result.status());
+            return result;
+        });
+    }
+
+    private synchronized void reportFallback(TranslationResult.Status status) {
+        if (logger == null || status == null || !status.name().startsWith("FALLBACK_")
+                || status == TranslationResult.Status.FALLBACK_CLOSED) return;
+
+        long now = System.nanoTime();
+        Long lastWarning = lastFallbackWarningNanos.get(status);
+        if (lastWarning != null && now - lastWarning < Duration.ofMinutes(1).toNanos()) {
+            suppressedFallbackCounts.merge(status, 1L, Long::sum);
+            return;
+        }
+
+        long occurrences = suppressedFallbackCounts.getOrDefault(status, 0L) + 1L;
+        lastFallbackWarningNanos.put(status, now);
+        suppressedFallbackCounts.remove(status);
+        String provider = profile == null ? "unknown" : profile.provider();
+        String model = profile == null || profile.model().isBlank() ? "unknown" : profile.model();
+        try {
+            logger.warning("LunaChat translation fallback: provider=" + provider + ", model=" + model
+                    + ", status=" + status + ", occurrencesSinceLastWarning=" + occurrences
+                    + ". Original text was retained; check API key validity, model access, quota, and network. "
+                    + "Message content and credentials are not logged.");
+        } catch (RuntimeException ignored) {
+            // Diagnostics must never interfere with fail-open chat delivery.
+        }
     }
 
     private LanguageTag targetLanguage(java.util.UUID playerId, String clientLocale) {

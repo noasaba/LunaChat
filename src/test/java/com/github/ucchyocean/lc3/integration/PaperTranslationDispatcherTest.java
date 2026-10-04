@@ -29,6 +29,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.Assert.*;
 
@@ -99,7 +103,49 @@ public class PaperTranslationDispatcherTest {
                     LanguageTag.of("ja")).join();
             assertEquals("Discord another", rateLimited.text());
             assertEquals(TranslationResult.Status.FALLBACK_RATE_LIMITED, rateLimited.status());
-            assertEquals(1, providerCalls.get());
+        }
+        assertEquals(1, providerCalls.get());
+    }
+
+    @Test
+    public void reportsProviderFallbackWithoutLoggingChatOrCredentialsAndRateLimitsWarnings() {
+        Logger logger = Logger.getLogger("LunaChatTranslationTest-" + java.util.UUID.randomUUID());
+        logger.setUseParentHandlers(false);
+        logger.setLevel(Level.ALL);
+        List<LogRecord> records = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Handler handler = new Handler() {
+            @Override public void publish(LogRecord record) { records.add(record); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        logger.addHandler(handler);
+
+        AtomicInteger calls = new AtomicInteger();
+        try (TranslationService service = new TranslationService(request -> {
+            calls.incrementAndGet();
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("API_KEY_SENTINEL PRIVATE_CHAT_SENTINEL"));
+        }); PaperTranslationDispatcher dispatcher = new PaperTranslationDispatcher(null, service,
+                new TranslationProfile("gemini", "gemini-test-model", "test"),
+                TranslationPhraseBook.empty(), PlayerTranslationPreferences.inMemory(), logger)) {
+            TranslationResult first = dispatcher.translate("PRIVATE_CHAT_SENTINEL", LanguageTag.of("en"),
+                    LanguageTag.of("ja")).join();
+            TranslationResult second = dispatcher.translate("PRIVATE_CHAT_SENTINEL-2", LanguageTag.of("en"),
+                    LanguageTag.of("ja")).join();
+
+            assertEquals(TranslationResult.Status.FALLBACK_PROVIDER_ERROR, first.status());
+            assertEquals(TranslationResult.Status.FALLBACK_PROVIDER_ERROR, second.status());
+            assertEquals(2, calls.get());
+            assertEquals("one warning per failure type per minute", 1, records.size());
+            String warning = records.get(0).getMessage();
+            assertEquals(Level.WARNING, records.get(0).getLevel());
+            assertTrue(warning.contains("provider=gemini"));
+            assertTrue(warning.contains("model=gemini-test-model"));
+            assertTrue(warning.contains("status=FALLBACK_PROVIDER_ERROR"));
+            assertFalse(warning.contains("API_KEY_SENTINEL"));
+            assertFalse(warning.contains("PRIVATE_CHAT_SENTINEL"));
+        } finally {
+            logger.removeHandler(handler);
         }
     }
 

@@ -19,13 +19,14 @@ player can chat and receive messages normally. Hidden players are not suggested
 or resolved unless already visible to the command sender.
 
 In network-edge mode, Velocity is the durable authority. Paper reads and updates
-personal ignore settings over authenticated wire 12 frames; Velocity accepts
+personal ignore settings over authenticated wire 13 frames; Velocity accepts
 those changes only when the owner is connected through the requesting backend.
 The admin command requires `lunachat-admin.ignore`, can target a player on
 another backend or offline, and stores the enforced relationship separately so
 the player cannot remove it with `/unignore`. Velocity persists both ignore
-lists in `player-preferences.properties` and pushes updates to an online owner's
-current backend. Paper keeps a synchronized local cache for delivery. Standalone
+lists in `player-preferences.properties` and retries updates to an online owner's
+current backend until Paper acknowledges applying the state. Paper keeps a
+synchronized local cache for delivery. Standalone
 mode stores both lists in `player-ignores.yml` beside the Paper plugin data.
 Network mode requires all Paper and Velocity artifacts to be upgraded together;
-wire 10 and earlier peers are rejected.
+older wire peers are rejected.

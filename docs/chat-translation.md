@@ -11,7 +11,12 @@ visible.
 Set `translation.enabled: true` in each Paper `config.yml`, choose one provider,
 and configure its model/base URL as applicable. API credentials are read from
 the configured environment-variable name. They are never printed or included
-in provider error diagnostics. For example, an OpenAI-compatible endpoint uses:
+in provider error diagnostics. The startup message `credentials configured`
+means only that the configured environment variable is non-empty; it does not
+validate the key or the provider account. Runtime fallback warnings identify
+the provider, model, and fallback status at most once per minute per status.
+They never log the chat body, credential, or provider response body. For
+example, an OpenAI-compatible endpoint uses:
 
 ```yaml
 translation:
@@ -48,6 +53,27 @@ defensively extracts the `translated_text` value if a model still returns that
 JSON wrapper; the changed prompt has its own cache version so old wrapped
 results are not reused. Configure keys in the service environment before
 starting Paper. Do not put keys in shared configuration or logs.
+
+For a Gemini deployment, the relevant Paper configuration is:
+
+```yaml
+translation:
+  enabled: true
+  provider: gemini
+  providers:
+    gemini:
+      api-key-env: GEMINI_API_KEY
+      model: gemini-3.5-flash-lite
+```
+
+`GEMINI_API_KEY` must be present in the environment inherited by **each Paper
+process** before it starts. Merely entering the environment-variable name in
+YAML does not configure the credential. At startup, check that LunaChat does
+not warn that the Gemini provider has no configured API key; that warning
+means translation requests will fall back to the original text and no Gemini
+request will be sent. A “credentials configured” startup message only checks
+that the variable is non-empty, not that the key is valid; a real translation
+is needed to verify provider access.
 
 The implementation uses JDK `HttpClient` and the Gson dependency already
 shaded by LunaChat. The official provider SDKs and LangChain4j would add larger

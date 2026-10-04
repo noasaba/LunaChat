@@ -16,6 +16,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -59,9 +60,11 @@ class VelocityPlayerPreferencesProtocolTest {
         SecureFrameCodec secure = new SecureFrameCodec(NetworkProtocol.VERSION, new byte[32],
                 new ReplayWindow(128), Clock.systemUTC());
         List<SecureFrame> sent = new ArrayList<>();
+        List<SecureFrame> attempts = new ArrayList<>();
+        AtomicBoolean remoteDeliveryAllowed = new AtomicBoolean(true);
         ServerInfo backendInfo = new ServerInfo("backend-a", new InetSocketAddress("127.0.0.1", 25565));
-        List<RegisteredServer> backends = List.of(registered(backendInfo, sent, secure),
-                registered(remoteBackendInfo, sent, secure));
+        List<RegisteredServer> backends = List.of(registered(backendInfo, sent, attempts, secure),
+                registered(remoteBackendInfo, sent, attempts, secure, remoteDeliveryAllowed));
         AuthorityPlayerPreferencesStore seed = new AuthorityPlayerPreferencesStore(directory);
         seed.update(PlayerPreferencesCodec.Mutation.translationLanguage(remoteOwner, "ja"));
         seed.update(PlayerPreferencesCodec.Mutation.translationEnabled(remoteOwner, false));
@@ -116,14 +119,20 @@ class VelocityPlayerPreferencesProtocolTest {
             int beforeAdminUpdate = sent.size();
             send(authority, secure, channel, info, session, 6, FrameType.PLAYER_PREFERENCES_SET,
                     adminId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminIgnore(owner, target, true)));
-            var adminState = response(sent, codec, adminId);
-            assertEquals("OK", adminState.status());
-            assertEquals(Set.of(target), adminState.preferences().adminIgnoredPlayers());
-            SecureFrame push = sent.subList(beforeAdminUpdate, sent.size()).stream()
+            SecureFrame adminPush = sent.subList(beforeAdminUpdate, sent.size()).stream()
                     .filter(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
                             && frame.logicalMessageId() != null
                             && !adminId.equals(frame.logicalMessageId())).findFirst().orElseThrow();
-            assertEquals(Set.of(target), codec.decodeState(push.payload()).preferences().adminIgnoredPlayers());
+            assertTrue(sent.subList(beforeAdminUpdate, sent.size()).stream().noneMatch(frame ->
+                    frame.type() == FrameType.PLAYER_PREFERENCES_STATE && adminId.equals(frame.logicalMessageId())),
+                    "admin result must wait for the remote Paper apply ACK");
+            send(authority, secure, channel, remoteBackendInfo, remoteSession, 3,
+                    FrameType.PLAYER_PREFERENCES_ACK, adminPush.logicalMessageId(),
+                    "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var adminState = response(sent, codec, adminId);
+            assertEquals("OK", adminState.status());
+            assertEquals(Set.of(target), adminState.preferences().adminIgnoredPlayers());
+            assertEquals(Set.of(target), codec.decodeState(adminPush.payload()).preferences().adminIgnoredPlayers());
 
             currentServer.set("backend-a");
             UUID languageId = UUID.randomUUID();
@@ -150,9 +159,6 @@ class VelocityPlayerPreferencesProtocolTest {
             int beforeEnableAll = sent.size();
             send(authority, secure, channel, info, session, 10, FrameType.PLAYER_PREFERENCES_SET,
                     enableAllId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminTranslationEnableAll(owner)));
-            var enabledActor = response(sent, codec, enableAllId);
-            assertEquals("OK", enabledActor.status());
-            assertTrue(enabledActor.preferences().translationEnabled());
             Map<UUID, PlayerPreferencesCodec.Preferences> pushed = new HashMap<>();
             for (SecureFrame frame : sent.subList(beforeEnableAll, sent.size())) {
                 if (frame.type() != FrameType.PLAYER_PREFERENCES_STATE
@@ -160,6 +166,89 @@ class VelocityPlayerPreferencesProtocolTest {
                 var state = codec.decodeState(frame.payload());
                 if ("OK".equals(state.status())) pushed.put(state.preferences().owner(), state.preferences());
             }
+            assertEquals(Set.of(owner, remoteOwner), pushed.keySet());
+            assertTrue(sent.subList(beforeEnableAll, sent.size()).stream().noneMatch(frame ->
+                    frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                            && enableAllId.equals(frame.logicalMessageId())),
+                    "bulk result must wait for every online Paper apply ACK");
+            SecureFrame localPush = null;
+            for (SecureFrame frame : sent.subList(beforeEnableAll, sent.size())) {
+                if (frame.type() == FrameType.PLAYER_PREFERENCES_STATE && frame.logicalMessageId() != null
+                        && !enableAllId.equals(frame.logicalMessageId())
+                        && codec.decodeState(frame.payload()).preferences().owner().equals(owner)) {
+                    localPush = frame;
+                    break;
+                }
+            }
+            assertNotNull(localPush);
+            send(authority, secure, channel, info, session, 11, FrameType.PLAYER_PREFERENCES_ACK,
+                    localPush.logicalMessageId(), "RETRY".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            remoteDeliveryAllowed.set(false);
+            int attemptsBeforeRetry = attempts.size();
+            authority.tick(java.time.Instant.now().plusSeconds(2));
+            List<SecureFrame> retriedPushes = attempts.subList(attemptsBeforeRetry, attempts.size()).stream()
+                    .filter(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                            && frame.logicalMessageId() != null
+                            && !enableAllId.equals(frame.logicalMessageId())).toList();
+            assertEquals(2, retriedPushes.size(), "both live owners must get a retry after lost/negative ACKs");
+            Map<UUID, SecureFrame> initialById = new HashMap<>();
+            for (SecureFrame frame : sent.subList(beforeEnableAll, attemptsBeforeRetry)) {
+                if (frame.type() == FrameType.PLAYER_PREFERENCES_STATE && frame.logicalMessageId() != null
+                        && !enableAllId.equals(frame.logicalMessageId())) initialById.put(frame.logicalMessageId(), frame);
+            }
+            Set<UUID> initialFrameIds = initialById.values().stream()
+                    .map(SecureFrame::frameId).collect(java.util.stream.Collectors.toSet());
+            for (SecureFrame retry : retriedPushes) {
+                SecureFrame initial = initialById.get(retry.logicalMessageId());
+                assertNotNull(initial, "retry must retain its logical identity");
+                assertNotEquals(initial.frameId(), retry.frameId(),
+                        "retry must use a fresh secure-frame identity");
+            }
+            assertTrue(sent.stream().noneMatch(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                    && enableAllId.equals(frame.logicalMessageId())),
+                    "bulk result must remain pending until every online Paper apply ACK");
+            send(authority, secure, channel, remoteBackendInfo, remoteSession, 4,
+                    FrameType.PLAYER_PREFERENCES_ACK, localPush.logicalMessageId(),
+                    "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            List<SecureFrame> deliveredAfterRetry = new ArrayList<>(sent.subList(beforeEnableAll, sent.size()));
+            for (SecureFrame frame : deliveredAfterRetry) {
+                if (frame.type() != FrameType.PLAYER_PREFERENCES_STATE || frame.logicalMessageId() == null
+                        || Objects.equals(enableAllId, frame.logicalMessageId())) continue;
+                if (initialFrameIds.contains(frame.frameId())) continue;
+                UUID pushedOwner = codec.decodeState(frame.payload()).preferences().owner();
+                boolean local = pushedOwner.equals(owner);
+                assertTrue(local, "remote delivery was deliberately dropped by the transport fake");
+                send(authority, secure, channel, info, session, 12,
+                        FrameType.PLAYER_PREFERENCES_ACK, frame.logicalMessageId(),
+                        "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            assertTrue(sent.stream().noneMatch(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                    && enableAllId.equals(frame.logicalMessageId())),
+                    "one backend ACK must not complete a multi-backend update");
+            remoteDeliveryAllowed.set(true);
+            int attemptsBeforeRecovery = attempts.size();
+            authority.tick(java.time.Instant.now().plusSeconds(3));
+            SecureFrame recoveredRemotePush = attempts.subList(attemptsBeforeRecovery, attempts.size()).stream()
+                    .filter(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                            && frame.logicalMessageId() != null
+                    && !enableAllId.equals(frame.logicalMessageId())).findFirst().orElseThrow();
+            assertEquals(remoteOwner, codec.decodeState(recoveredRemotePush.payload()).preferences().owner());
+            SecureFrame remoteInitial = null;
+            for (SecureFrame frame : initialById.values()) {
+                if (codec.decodeState(frame.payload()).preferences().owner().equals(remoteOwner)) {
+                    remoteInitial = frame;
+                    break;
+                }
+            }
+            assertNotNull(remoteInitial);
+            assertEquals(remoteInitial.logicalMessageId(), recoveredRemotePush.logicalMessageId());
+            assertNotEquals(remoteInitial.frameId(), recoveredRemotePush.frameId());
+            send(authority, secure, channel, remoteBackendInfo, remoteSession, 5,
+                    FrameType.PLAYER_PREFERENCES_ACK, recoveredRemotePush.logicalMessageId(),
+                    "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var enabledActor = response(sent, codec, enableAllId);
+            assertEquals("OK", enabledActor.status());
+            assertTrue(enabledActor.preferences().translationEnabled());
             assertTrue(pushed.get(owner).translationEnabled(), "online owner on source Paper should receive a push");
             assertTrue(pushed.get(remoteOwner).translationEnabled(), "online owner on another Paper should receive a push");
             assertEquals("ja", pushed.get(remoteOwner).translationLanguage());
@@ -168,6 +257,54 @@ class VelocityPlayerPreferencesProtocolTest {
             assertTrue(persistedRemote.translationEnabled());
             assertEquals("ja", persistedRemote.translationLanguage());
             assertEquals(Set.of(target), persistedRemote.ignoredPlayers());
+
+            UUID timeoutId = UUID.randomUUID();
+            int beforeTimeout = sent.size();
+            send(authority, secure, channel, info, session, 13, FrameType.PLAYER_PREFERENCES_SET,
+                    timeoutId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminTranslationEnableAll(owner)));
+            assertTrue(sent.subList(beforeTimeout, sent.size()).stream().noneMatch(frame ->
+                    frame.type() == FrameType.PLAYER_PREFERENCES_STATE && timeoutId.equals(frame.logicalMessageId())));
+
+            UUID supersedingId = UUID.randomUUID();
+            int beforeSuperseding = sent.size();
+            send(authority, secure, channel, info, session, 14, FrameType.PLAYER_PREFERENCES_SET,
+                    supersedingId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminTranslationEnableAll(owner)));
+            assertEquals("PARTIAL", response(sent, codec, timeoutId).status(),
+                    "a newer snapshot must retire the superseded operation instead of reporting success");
+            List<SecureFrame> supersedingPushes = new ArrayList<>();
+            for (SecureFrame frame : sent.subList(beforeSuperseding, sent.size())) {
+                if (frame.type() == FrameType.PLAYER_PREFERENCES_STATE && frame.logicalMessageId() != null
+                        && !supersedingId.equals(frame.logicalMessageId())
+                        && !timeoutId.equals(frame.logicalMessageId())) supersedingPushes.add(frame);
+            }
+            assertEquals(2, supersedingPushes.size());
+            SecureFrame sourcePush = null;
+            SecureFrame remotePush = null;
+            for (SecureFrame frame : supersedingPushes) {
+                UUID pushedOwner = codec.decodeState(frame.payload()).preferences().owner();
+                if (pushedOwner.equals(owner)) sourcePush = frame;
+                if (pushedOwner.equals(remoteOwner)) remotePush = frame;
+            }
+            assertNotNull(sourcePush);
+            assertNotNull(remotePush);
+            send(authority, secure, channel, info, session, 15, FrameType.PLAYER_PREFERENCES_ACK,
+                    sourcePush.logicalMessageId(), "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertTrue(sent.stream().noneMatch(frame -> frame.type() == FrameType.PLAYER_PREFERENCES_STATE
+                    && supersedingId.equals(frame.logicalMessageId())),
+                    "bulk result must wait for the last backend ACK");
+            send(authority, secure, channel, remoteBackendInfo, remoteSession, 6,
+                    FrameType.PLAYER_PREFERENCES_ACK, remotePush.logicalMessageId(),
+                    "APPLIED".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals("OK", response(sent, codec, supersedingId).status());
+
+            UUID finalTimeoutId = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 16, FrameType.PLAYER_PREFERENCES_SET,
+                    finalTimeoutId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.adminTranslationEnableAll(owner)));
+            authority.tick(java.time.Instant.now().plusSeconds(9));
+            PlayerPreferencesCodec.State timedOut = response(sent, codec, finalTimeoutId);
+            assertEquals("PARTIAL", timedOut.status(),
+                    "durable preferences with a missing Paper ACK must not be reported as success");
+            assertTrue(timedOut.preferences().translationEnabled());
         }
     }
 
@@ -190,10 +327,21 @@ class VelocityPlayerPreferencesProtocolTest {
     }
 
     private static RegisteredServer registered(ServerInfo info, List<SecureFrame> sent,
-            SecureFrameCodec secure) {
+            List<SecureFrame> attempts, SecureFrameCodec secure) {
+        return registered(info, sent, attempts, secure, new AtomicBoolean(true));
+    }
+
+    private static RegisteredServer registered(ServerInfo info, List<SecureFrame> sent,
+            List<SecureFrame> attempts, SecureFrameCodec secure, AtomicBoolean deliveryAllowed) {
         return stub(RegisteredServer.class, (method, args) -> switch (method.getName()) {
             case "getServerInfo" -> info;
-            case "sendPluginMessage" -> { sent.add(secure.decode((byte[]) args[1])); yield true; }
+            case "sendPluginMessage" -> {
+                SecureFrame frame = secure.decode((byte[]) args[1]);
+                attempts.add(frame);
+                boolean delivered = deliveryAllowed.get();
+                if (delivered) sent.add(frame);
+                yield delivered;
+            }
             default -> defaultValue(method.getReturnType());
         });
     }

@@ -38,6 +38,11 @@ final class AdminTranslateCommand {
         UUID actor = bukkit.getPlayer().getUniqueId();
         integration.enableAllPlayerTranslations(actor).whenComplete((state, failure) ->
                 Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
+                    if (failure == null && state != null && "PARTIAL".equals(state.status())) {
+                        sender.sendMessage("§e設定はVelocityに保存しましたが、一部Paperで反映を確認できませんでした。"
+                                + "対象者の再接続後に最新設定が読み込まれます。");
+                        return;
+                    }
                     if (failure != null || state == null || !"OK".equals(state.status())) {
                         String status = state == null ? "UNAVAILABLE" : state.status();
                         sender.sendMessage("§c全プレイヤーの翻訳設定を有効化できませんでした（" + status

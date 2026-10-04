@@ -1,7 +1,7 @@
 # LCN2 network protocol
 
 LCN2 is an internal LunaChat protocol, independent of LunaBridge.
-Wire version 12 runs on `lunachat:network_v12` and has separate logical and secure
+Wire version 13 runs on `lunachat:network_v13` and has separate logical and secure
 frame identities.
 
 Each secure frame authenticates protocol, session UUID, startup epoch,
@@ -35,9 +35,14 @@ the current player's state after login or backend transfer. Personal ignore and
 translation updates require the owner to be online on the requesting backend.
 An authenticated Paper administrator may set/remove an enforced ignore for an
 offline player or one on another backend. Updates are persisted before success
-is returned and pushed to the owner's current backend when online. Install
-matching Paper and Velocity artifacts together; wire 10 and earlier peers are
-explicitly rejected.
+is returned. Online snapshots use a bounded ACK/retry path: Paper acknowledges
+only after applying the state, retries reuse the logical ID with a fresh secure-
+frame identity, and success waits for every relevant online Paper to acknowledge.
+If the durable update succeeded but an online ACK is still missing at timeout,
+the caller receives `PARTIAL` rather than a false success or a false persistence
+failure.
+Offline owners remain durable at Velocity and fetch the latest state on login.
+Install matching Paper and Velocity artifacts together; older peers are rejected.
 
 `MESSAGE` is ACKed by logical ID. Velocity deduplicates before observer dispatch
 and cross-backend fan-out. The authority selects the canonical final content
@@ -76,7 +81,8 @@ and a diagnostic is logged. Presence is not observed or retransmitted by
 LunaBridge. Earlier wire 8 added the LOGIN reveal event and wire 9 added the
 routed chat source locale described above. Wire 11 introduced network-wide
 player preference frames; wire 12 adds the administrator translation-enable-all
-mutation. Older wires are incompatible and must not be mixed.
+mutation; wire 13 adds acknowledged and retried preference snapshot delivery.
+Older wires are incompatible and must not be mixed.
 A mixed deployment is unavailable until every component is upgraded.
 
 Seeing a `PRESENCE` event therefore does not mean that the player became Vanish;

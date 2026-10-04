@@ -64,6 +64,50 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final Map<UUID, SecureFrame> privateFrames = new ConcurrentHashMap<>();
     private record CreateKey(String node, UUID session, UUID request) {}
     private record CreateReceipt(ChannelCreateCodec.Request request, String result, Instant expires) {}
+    private static final Duration PREFERENCE_PUSH_TIMEOUT = Duration.ofSeconds(8);
+    private static final Duration PREFERENCE_PUSH_RETRY = Duration.ofSeconds(1);
+    private static final int MAX_PENDING_PREFERENCE_PUSHES = 4096;
+    private static final int MAX_PENDING_PREFERENCE_OPERATIONS = 1024;
+    private record PreferencePushKey(String node, UUID owner) {}
+    private static final class PendingPreferencePush {
+        private final UUID id;
+        private final UUID operationId;
+        private PreferencePushKey key;
+        private final PlayerPreferencesCodec.Preferences preferences;
+        private final Instant expires;
+        private Instant nextAttempt;
+        private int attempts;
+        private PendingPreferencePush(UUID id, UUID operationId, PreferencePushKey key,
+                PlayerPreferencesCodec.Preferences preferences, Instant expires, Instant nextAttempt) {
+            this.id = id;
+            this.operationId = operationId;
+            this.key = key;
+            this.preferences = preferences;
+            this.expires = expires;
+            this.nextAttempt = nextAttempt;
+        }
+    }
+    private static final class PendingPreferenceOperation {
+        private final String sourceNode;
+        private final UUID sessionId;
+        private final long epoch;
+        private final UUID requestId;
+        private final PlayerPreferencesCodec.State response;
+        private final Set<UUID> awaiting;
+        private final Instant expires;
+        private boolean failed;
+        private PendingPreferenceOperation(String sourceNode, SecureFrame request,
+                PlayerPreferencesCodec.State response, Set<UUID> awaiting, Instant expires, boolean failed) {
+            this.sourceNode = sourceNode;
+            this.sessionId = request.sessionId();
+            this.epoch = request.epoch();
+            this.requestId = request.logicalMessageId();
+            this.response = response;
+            this.awaiting = new HashSet<>(awaiting);
+            this.expires = expires;
+            this.failed = failed;
+        }
+    }
     private final Map<CreateKey, CreateReceipt> createReceipts = new LinkedHashMap<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, ReliableOutbox> outboxes = new ConcurrentHashMap<>();
@@ -75,6 +119,9 @@ final class VelocityNetworkAuthority implements AutoCloseable {
      * in an outbox is transport admission only; it is not API admission.
      */
     private final Map<UUID, PendingExternal> pendingExternal = new ConcurrentHashMap<>();
+    private final Map<UUID, PendingPreferencePush> pendingPreferencePushes = new LinkedHashMap<>();
+    private final Map<PreferencePushKey, UUID> activePreferencePushes = new HashMap<>();
+    private final Map<UUID, PendingPreferenceOperation> pendingPreferenceOperations = new LinkedHashMap<>();
     private final Map<UUID, Instant> inboundReceipts = new LinkedHashMap<>();
     private final Map<UUID, Instant> inboundPending = new LinkedHashMap<>();
     private final AtomicLong sequence = new AtomicLong();
@@ -247,6 +294,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             } else if ((frame.type() == FrameType.PLAYER_PREFERENCES_GET
                     || frame.type() == FrameType.PLAYER_PREFERENCES_SET) && frame.logicalMessageId() != null) {
                 handlePlayerPreferences(sourceNode, frame);
+            } else if (frame.type() == FrameType.PLAYER_PREFERENCES_ACK && frame.logicalMessageId() != null) {
+                handlePlayerPreferencesAck(sourceNode, frame);
             } else if (frame.type() == FrameType.CHANNEL_CREATE && frame.logicalMessageId() != null) {
                 if (!isCatalogSynchronized(sourceNode)) return;
                 var request = channelCreates.decode(frame.payload());
@@ -347,6 +396,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         UUID owner;
         String status;
         PlayerPreferencesCodec.Preferences value;
+        Set<UUID> pushIds = Set.of();
+        boolean pushUnavailable = false;
         if (frame.type() == FrameType.PLAYER_PREFERENCES_GET) {
             owner = playerPreferences.decodeRequest(frame.payload());
             value = playerPreferenceStore.get(owner);
@@ -370,13 +421,19 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                         Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates =
                                 playerPreferenceStore.enableTranslationForAll(onlineOwners);
                         value = playerPreferenceStore.get(owner);
-                        pushPlayerPreferencesToOnlinePlayers(onlineStates);
+                        PreferencePushBatch batch = queuePlayerPreferencesToOnlinePlayers(
+                                onlineStates, frame.logicalMessageId(), Instant.now());
+                        pushIds = batch.ids();
+                        pushUnavailable = batch.unavailable();
                     } else {
                         value = playerPreferenceStore.update(mutation);
                     }
                     status = "OK";
                     if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE) {
-                        pushPlayerPreferencesToOwner(sourceNode, owner, value);
+                        PreferencePushBatch batch = queuePlayerPreferencesToOwner(
+                                sourceNode, owner, value, frame.logicalMessageId(), Instant.now());
+                        pushIds = batch.ids();
+                        pushUnavailable = batch.unavailable();
                     }
                 } catch (IOException unavailable) {
                     logger.error("LunaChat player preferences could not be persisted; existing state retained", unavailable);
@@ -384,40 +441,196 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 }
             }
         }
-        PlayerPreferencesCodec.State response = new PlayerPreferencesCodec.State(status,
-                value);
-        sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
-                frame.logicalMessageId(), playerPreferences.encodeState(response), Instant.now().plusSeconds(15));
+        PlayerPreferencesCodec.State response = new PlayerPreferencesCodec.State(status, value);
+        if ("OK".equals(status) && (!pushIds.isEmpty() || pushUnavailable)) {
+            beginPlayerPreferenceOperation(sourceNode, frame, response, pushIds, pushUnavailable);
+        } else {
+            sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                    frame.logicalMessageId(), playerPreferences.encodeState(response), Instant.now().plusSeconds(15));
+        }
     }
 
-    /** Sends committed snapshots to every online owner, including owners on the request backend. */
-    private void pushPlayerPreferencesToOnlinePlayers(
-            Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates) {
-        onlineStates.forEach((owner, value) -> {
+    private record PreferencePushBatch(Set<UUID> ids, boolean unavailable) {}
+
+    /** Queues committed snapshots to online owners; successful command results wait for Paper ACKs. */
+    private PreferencePushBatch queuePlayerPreferencesToOnlinePlayers(
+            Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates, UUID operationId, Instant now) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        boolean unavailable = false;
+        if (onlineStates.size() > MAX_PENDING_PREFERENCE_PUSHES) {
+            return new PreferencePushBatch(Set.of(), true);
+        }
+        for (Map.Entry<UUID, PlayerPreferencesCodec.Preferences> entry : onlineStates.entrySet()) {
+            UUID owner = entry.getKey();
+            PlayerPreferencesCodec.Preferences value = entry.getValue();
             var player = proxy.getPlayer(owner).orElse(null);
             String node = player == null || !player.isActive() ? null : player.getCurrentServer()
                     .map(server -> server.getServerInfo().getName()).orElse(null);
-            if (node == null || !isCatalogSynchronized(node)) return;
-            Session session = sessions.get(node);
-            if (session == null) return;
-            PlayerPreferencesCodec.State pushed = new PlayerPreferencesCodec.State("OK", value);
-            sendNow(node, session.id(), session.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
-                    UUID.randomUUID(), playerPreferences.encodeState(pushed), Instant.now().plusSeconds(15));
-        });
+            // A player who disconnected after the durable write reloads the latest state on join.
+            if (node == null) continue;
+            UUID id = queuePlayerPreferencePush(node, operationId, value, now);
+            if (id == null) unavailable = true;
+            else ids.add(id);
+        }
+        return new PreferencePushBatch(Set.copyOf(ids), unavailable);
     }
 
     /** Admin-owned ignore updates may target an offline player or a player on another Paper backend. */
-    private void pushPlayerPreferencesToOwner(String sourceNode, UUID owner,
-            PlayerPreferencesCodec.Preferences value) {
+    private PreferencePushBatch queuePlayerPreferencesToOwner(String sourceNode, UUID owner,
+            PlayerPreferencesCodec.Preferences value, UUID operationId, Instant now) {
         var player = proxy.getPlayer(owner).orElse(null);
         String node = player == null ? null : player.getCurrentServer()
                 .map(server -> server.getServerInfo().getName()).orElse(null);
-        if (node == null || node.equals(sourceNode) || !isCatalogSynchronized(node)) return;
-        Session session = sessions.get(node);
-        if (session == null) return;
-        PlayerPreferencesCodec.State pushed = new PlayerPreferencesCodec.State("OK", value);
-        sendNow(node, session.id(), session.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
-                UUID.randomUUID(), playerPreferences.encodeState(pushed), Instant.now().plusSeconds(15));
+        if (node == null || node.equals(sourceNode)) return new PreferencePushBatch(Set.of(), false);
+        UUID id = queuePlayerPreferencePush(node, operationId, value, now);
+        return id == null ? new PreferencePushBatch(Set.of(), true)
+                : new PreferencePushBatch(Set.of(id), false);
+    }
+
+    private synchronized UUID queuePlayerPreferencePush(String node, UUID operationId,
+            PlayerPreferencesCodec.Preferences value, Instant now) {
+        if (node == null || node.isBlank() || operationId == null) return null;
+        PreferencePushKey key = new PreferencePushKey(node, value.owner());
+        UUID currentId = activePreferencePushes.get(key);
+        if (pendingPreferencePushes.size() >= MAX_PENDING_PREFERENCE_PUSHES && currentId == null) return null;
+        UUID id = UUID.randomUUID();
+        UUID supersededId = activePreferencePushes.put(key, id);
+        if (supersededId != null) {
+            PendingPreferencePush superseded = pendingPreferencePushes.remove(supersededId);
+            if (superseded != null) {
+                PendingPreferenceOperation oldOperation = pendingPreferenceOperations.get(superseded.operationId);
+                if (oldOperation != null) {
+                    oldOperation.failed = true;
+                    oldOperation.awaiting.remove(supersededId);
+                    if (oldOperation.awaiting.isEmpty()) finishPlayerPreferenceOperation(oldOperation, true, now);
+                }
+            }
+        }
+        Instant expires = now.plus(PREFERENCE_PUSH_TIMEOUT);
+        pendingPreferencePushes.put(id, new PendingPreferencePush(id, operationId, key, value,
+                expires, now));
+        return id;
+    }
+
+    private synchronized void beginPlayerPreferenceOperation(String sourceNode, SecureFrame request,
+            PlayerPreferencesCodec.State response, Set<UUID> pushIds, boolean unavailable) {
+        Instant now = Instant.now();
+        if (pendingPreferenceOperations.size() >= MAX_PENDING_PREFERENCE_OPERATIONS) {
+            pushIds.forEach(this::removePlayerPreferencePush);
+            sendNow(sourceNode, request.sessionId(), request.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                    request.logicalMessageId(), playerPreferences.encodeState(new PlayerPreferencesCodec.State(
+                            "PARTIAL", response.preferences())), now.plusSeconds(15));
+            return;
+        }
+        PendingPreferenceOperation operation = new PendingPreferenceOperation(sourceNode, request,
+                response, pushIds, now.plus(PREFERENCE_PUSH_TIMEOUT), unavailable);
+        pendingPreferenceOperations.put(request.logicalMessageId(), operation);
+        for (UUID pushId : pushIds) {
+            PendingPreferencePush push = pendingPreferencePushes.get(pushId);
+            if (push != null) attemptPlayerPreferencePush(push, now);
+        }
+        if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, operation.failed, now);
+    }
+
+    private synchronized void handlePlayerPreferencesAck(String sourceNode, SecureFrame frame)
+            throws FrameAuthenticationException {
+        PendingPreferencePush push = pendingPreferencePushes.get(frame.logicalMessageId());
+        if (push == null) return;
+        // A player may have moved while a retry was in flight; that old backend's
+        // ACK is stale and must not tear down an otherwise valid session.
+        if (!push.key.node().equals(sourceNode)) return;
+        String status = new String(frame.payload(), StandardCharsets.UTF_8);
+        if ("RETRY".equals(status)) {
+            push.nextAttempt = Instant.now();
+            return;
+        }
+        if (!"APPLIED".equals(status)) {
+            throw new FrameAuthenticationException("invalid player preference acknowledgement status");
+        }
+        if (!pendingPreferencePushes.containsKey(push.id)) return;
+        removePlayerPreferencePush(push.id);
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.awaiting.remove(push.id);
+            if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, operation.failed, Instant.now());
+        }
+    }
+
+    private synchronized void processPlayerPreferencePushes(Instant now) {
+        for (PendingPreferenceOperation operation : new ArrayList<>(pendingPreferenceOperations.values())) {
+            if (!operation.expires.isAfter(now)) finishPlayerPreferenceOperation(operation, true, now);
+        }
+        for (PendingPreferencePush push : new ArrayList<>(pendingPreferencePushes.values())) {
+            if (!pendingPreferencePushes.containsKey(push.id)) continue;
+            if (!push.expires.isAfter(now)) continue;
+            var owner = proxy.getPlayer(push.key.owner()).orElse(null);
+            if (owner == null || !owner.isActive()) {
+                completePlayerPreferencePush(push, now);
+                continue;
+            }
+            String currentNode = owner.getCurrentServer()
+                    .map(server -> server.getServerInfo().getName()).orElse(null);
+            if (currentNode == null) continue;
+            if (!currentNode.equals(push.key.node())) {
+                activePreferencePushes.remove(push.key, push.id);
+                PreferencePushKey nextKey = new PreferencePushKey(currentNode, push.key.owner());
+                UUID supersededId = activePreferencePushes.put(nextKey, push.id);
+                if (supersededId != null && !supersededId.equals(push.id)) {
+                    PendingPreferencePush superseded = pendingPreferencePushes.remove(supersededId);
+                    if (superseded != null) {
+                        PendingPreferenceOperation oldOperation = pendingPreferenceOperations.get(superseded.operationId);
+                        if (oldOperation != null) {
+                            oldOperation.failed = true;
+                            oldOperation.awaiting.remove(supersededId);
+                            if (oldOperation.awaiting.isEmpty()) finishPlayerPreferenceOperation(oldOperation, true, now);
+                        }
+                    }
+                }
+                push.key = nextKey;
+                push.nextAttempt = now;
+            }
+            if (!push.nextAttempt.isAfter(now)) attemptPlayerPreferencePush(push, now);
+        }
+    }
+
+    private void attemptPlayerPreferencePush(PendingPreferencePush push, Instant now) {
+        Session session = sessions.get(push.key.node());
+        if (session != null && isCatalogSynchronized(push.key.node())) {
+            PlayerPreferencesCodec.State state = new PlayerPreferencesCodec.State("OK", push.preferences);
+            if (!sendNow(push.key.node(), session.id(), session.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                    push.id, playerPreferences.encodeState(state), push.expires)) {
+                logger.debug("Player-preference snapshot send deferred: node={}, owner={}",
+                        push.key.node(), push.key.owner());
+            }
+            push.attempts++;
+        }
+        push.nextAttempt = now.plus(PREFERENCE_PUSH_RETRY);
+    }
+
+    private synchronized void finishPlayerPreferenceOperation(PendingPreferenceOperation operation,
+            boolean unavailable, Instant now) {
+        if (!pendingPreferenceOperations.remove(operation.requestId, operation)) return;
+        for (UUID pushId : new ArrayList<>(operation.awaiting)) removePlayerPreferencePush(pushId);
+        String status = unavailable ? "PARTIAL" : operation.response.status();
+        PlayerPreferencesCodec.State response = new PlayerPreferencesCodec.State(status,
+                operation.response.preferences());
+        sendNow(operation.sourceNode, operation.sessionId, operation.epoch, FrameType.PLAYER_PREFERENCES_STATE,
+                operation.requestId, playerPreferences.encodeState(response), now.plusSeconds(15));
+    }
+
+    private synchronized void removePlayerPreferencePush(UUID id) {
+        PendingPreferencePush removed = pendingPreferencePushes.remove(id);
+        if (removed != null) activePreferencePushes.remove(removed.key, id);
+    }
+
+    private synchronized void completePlayerPreferencePush(PendingPreferencePush push, Instant now) {
+        if (pendingPreferencePushes.remove(push.id) == null) return;
+        activePreferencePushes.remove(push.key, push.id);
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.awaiting.remove(push.id);
+            if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, operation.failed, now);
+        }
     }
 
     private boolean playerIsOnSource(UUID owner, String sourceNode) {
@@ -569,7 +782,10 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     void tick() {
-        Instant now = Instant.now();
+        tick(Instant.now());
+    }
+
+    void tick(Instant now) {
         java.util.Set<String> activeNodes = proxy.getAllServers().stream()
                 .map(server -> server.getServerInfo().getName()).collect(java.util.stream.Collectors.toUnmodifiableSet());
         activeNodes.forEach(node -> outboxes.computeIfAbsent(node,
@@ -596,6 +812,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             inboundPending.values().removeIf(expiry -> !expiry.isAfter(now));
         }
         processPrivatePending(now);
+        processPlayerPreferencePushes(now);
         outboxes.forEach((node, outbox) -> {
             Session session = sessions.get(node);
             if (session == null) return;
@@ -768,11 +985,12 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         proxy.getServer(node).ifPresent(server -> server.sendPluginMessage(channel, secure.encode(frame)));
     }
 
-    private void sendNow(String node, UUID sessionId, long epoch, FrameType type, UUID logicalId,
+    private boolean sendNow(String node, UUID sessionId, long epoch, FrameType type, UUID logicalId,
             byte[] payload, Instant expiresAt) {
         SecureFrame frame = new SecureFrame(protocolVersion, sessionId, epoch, sequence.incrementAndGet(), UUID.randomUUID(),
                 logicalId, type, Instant.now(), expiresAt, payload);
-        proxy.getServer(node).ifPresent(server -> server.sendPluginMessage(channel, secure.encode(frame)));
+        var server = proxy.getServer(node).orElse(null);
+        return server != null && server.sendPluginMessage(channel, secure.encode(frame));
     }
 
     @Override public void close() {
@@ -781,6 +999,11 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         presenceResyncPending.clear();
         pendingExternal.values().forEach(pending -> pending.completion().complete(null));
         pendingExternal.clear();
+        synchronized (this) {
+            pendingPreferencePushes.clear();
+            activePreferencePushes.clear();
+            pendingPreferenceOperations.clear();
+        }
         runtime.close();
     }
 }
