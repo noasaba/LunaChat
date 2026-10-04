@@ -44,7 +44,8 @@ public class ClickableFormat {
     private static final String PLACEHOLDER_PATTERN =
             "＜type=(SUGGEST_COMMAND|RUN_COMMAND) text=\"([^\"]*)\" hover=\"([^\"]*)\" command=\"([^\"]*)\"＞";
     private static final Pattern URL_PATTERN = Utility.URL_PATTERN;
-    private static final String URL_TRAILING_PUNCTUATION = ".,!?;:)]}";
+    private static final String URL_TRAILING_PUNCTUATION = ".,!?;:";
+    private record UrlToken(String marker, String url) {}
 
     private KeywordReplacer message;
 
@@ -243,35 +244,91 @@ public class ClickableFormat {
     }
 
     private static void addLegacyTextWithClickableUrls(List<BaseComponent> output, String legacyText) {
-        for (BaseComponent component : TextComponent.fromLegacyText(legacyText)) {
+        List<UrlToken> urls = new ArrayList<>();
+        String parseText = replaceUrlsWithTokens(legacyText, urls);
+        for (BaseComponent component : TextComponent.fromLegacyText(parseText)) {
             if (!(component instanceof TextComponent)) {
                 output.add(component);
                 continue;
             }
-            TextComponent textComponent = (TextComponent) component;
-            String text = textComponent.getText();
-            Matcher matcher = URL_PATTERN.matcher(text);
-            int last = 0;
-            while (matcher.find()) {
-                if (last < matcher.start()) output.add(copyWithText(textComponent, text.substring(last, matcher.start())));
-                String matched = matcher.group();
-                int urlLength = matched.length();
-                while (urlLength > 0 && URL_TRAILING_PUNCTUATION.indexOf(matched.charAt(urlLength - 1)) >= 0) {
-                    urlLength--;
-                }
-                if (urlLength == 0) continue;
-                String url = matched.substring(0, urlLength);
-                TextComponent link = copyWithText(textComponent, url);
-                link.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url));
-                output.add(link);
-                if (urlLength < matched.length()) {
-                    output.add(copyWithText(textComponent, matched.substring(urlLength)));
-                }
-                last = matcher.end();
-            }
-            if (last < text.length()) output.add(copyWithText(textComponent, text.substring(last)));
-            else if (last == 0) output.add(textComponent);
+            appendTextWithUrlTokens(output, (TextComponent) component, urls);
         }
+    }
+
+    /** Prevents Bungee's broader legacy URL matcher from consuming formatting codes or punctuation. */
+    private static String replaceUrlsWithTokens(String legacyText, List<UrlToken> urls) {
+        Matcher matcher = URL_PATTERN.matcher(legacyText);
+        String markerPrefix = "\uE000LUNACHAT_URL_";
+        while (legacyText.contains(markerPrefix)) markerPrefix += "\uE000";
+        StringBuilder protectedText = new StringBuilder(legacyText.length());
+        int last = 0;
+        while (matcher.find()) {
+            String matched = matcher.group();
+            int urlLength = trimUrlLength(matched);
+            if (urlLength == 0) continue;
+
+            protectedText.append(legacyText, last, matcher.start());
+            String url = matched.substring(0, urlLength);
+            String marker = markerPrefix + urls.size() + "\uE001";
+            urls.add(new UrlToken(marker, url));
+            protectedText.append(marker).append(matched.substring(urlLength));
+            last = matcher.end();
+        }
+        return protectedText.append(legacyText, last, legacyText.length()).toString();
+    }
+
+    private static int trimUrlLength(String matched) {
+        int urlLength = matched.length();
+        while (urlLength > 0) {
+            char last = matched.charAt(urlLength - 1);
+            if (URL_TRAILING_PUNCTUATION.indexOf(last) >= 0) {
+                urlLength--;
+                continue;
+            }
+            if ((last == ')' && hasUnmatchedClosingDelimiter(matched, urlLength, '(', ')'))
+                    || (last == ']' && hasUnmatchedClosingDelimiter(matched, urlLength, '[', ']'))
+                    || (last == '}' && hasUnmatchedClosingDelimiter(matched, urlLength, '{', '}'))) {
+                urlLength--;
+                continue;
+            }
+            break;
+        }
+        return urlLength;
+    }
+
+    private static boolean hasUnmatchedClosingDelimiter(String text, int end, char opening, char closing) {
+        int depth = 0;
+        for (int i = 0; i < end; i++) {
+            char current = text.charAt(i);
+            if (current == opening) depth++;
+            else if (current == closing) depth--;
+        }
+        return depth < 0;
+    }
+
+    private static void appendTextWithUrlTokens(List<BaseComponent> output, TextComponent source,
+            List<UrlToken> urls) {
+        String text = source.getText();
+        int last = 0;
+        while (last < text.length()) {
+            UrlToken next = null;
+            int nextStart = Integer.MAX_VALUE;
+            for (UrlToken candidate : urls) {
+                int found = text.indexOf(candidate.marker(), last);
+                if (found >= 0 && found < nextStart) {
+                    next = candidate;
+                    nextStart = found;
+                }
+            }
+            if (next == null) break;
+            if (last < nextStart) output.add(copyWithText(source, text.substring(last, nextStart)));
+            TextComponent link = copyWithText(source, next.url());
+            link.setClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, next.url()));
+            output.add(link);
+            last = nextStart + next.marker().length();
+        }
+        if (last < text.length()) output.add(copyWithText(source, text.substring(last)));
+        else if (last == 0) output.add(source);
     }
 
     private static TextComponent copyWithText(TextComponent source, String text) {

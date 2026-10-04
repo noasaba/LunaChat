@@ -1,0 +1,213 @@
+const mc = require('minecraft-protocol');
+
+const host = process.env.MC_HOST || '127.0.0.1';
+const port = Number(process.env.MC_PORT || 28577);
+const version = process.env.MC_VERSION || '26.2';
+const receiverName = process.env.MC_TRANSLATION_RECEIVER || 'LCProbeJa26';
+const senderName = process.env.MC_TRANSLATION_SENDER || 'LCProbeEn26';
+const url = 'https://example.org/?x=1&a=2&b=3#abc';
+const urlPhrase = `Visit ${url}`;
+const clients = [];
+const received = new Map();
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function ping() {
+  return new Promise((resolve, reject) => {
+    mc.ping({ host, port }, (error, response) => error ? reject(error) : resolve(response));
+  });
+}
+
+function connect(username) {
+  return new Promise((resolve, reject) => {
+    const client = mc.createClient({ host, port, username, auth: 'offline', version });
+    clients.push(client);
+    received.set(username, []);
+    client._lcUsername = username;
+    client._lcConnected = false;
+    client._lcExpectedEnd = false;
+    client._lcFailure = null;
+    const timeout = setTimeout(() => reject(new Error(`${username} login timed out`)), 25000);
+    for (const kind of ['playerChat', 'systemChat', 'disguisedChat', 'chat']) {
+      client.on(kind, (packet) => {
+        const entry = { kind, packet, raw: JSON.stringify(packet) };
+        received.get(username).push(entry);
+        console.log(`CHAT ${username} ${kind} ${entry.raw}`);
+      });
+    }
+    client.on('state', (next) => {
+      if (next === mc.states.PLAY) {
+        client._lcConnected = true;
+        clearTimeout(timeout);
+        resolve(client);
+      }
+    });
+    client.on('error', (error) => {
+      if (!client._lcConnected) {
+        clearTimeout(timeout);
+        reject(error);
+      } else {
+        client._lcFailure = error;
+      }
+      console.error(`CLIENT_ERROR ${username} ${error.message}`);
+    });
+    client.on('end', (reason) => {
+      if (client._lcConnected && !client._lcExpectedEnd) {
+        client._lcFailure = new Error(`connection ended unexpectedly: ${reason || 'no reason'}`);
+      }
+      console.log(`CLIENT_END ${username} ${reason || ''}`);
+    });
+  });
+}
+
+function assertClientsHealthy() {
+  for (const client of clients) {
+    assert(client._lcConnected, `${client._lcUsername} is not connected`);
+    assert(!client._lcFailure,
+      `${client._lcUsername} connection failed: ${client._lcFailure && client._lcFailure.message}`);
+  }
+}
+
+async function waitFor(username, fromIndex, predicate, description, timeout = 12000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    assertClientsHealthy();
+    const entries = (received.get(username) || []).slice(fromIndex);
+    if (entries.some(predicate)) return entries;
+    await sleep(100);
+  }
+  throw new Error(`${username} did not receive ${description}`);
+}
+
+async function assertCount(username, fromIndex, predicate, expected, description, settleMillis = 1500) {
+  const end = Date.now() + settleMillis;
+  while (Date.now() < end) {
+    assertClientsHealthy();
+    await sleep(100);
+  }
+  const actual = (received.get(username) || []).slice(fromIndex).filter(predicate).length;
+  assert(actual === expected, `${description}: received ${actual} matching chat packets; expected ${expected}`);
+}
+
+function collectOpenUrls(value, urls = []) {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try { collectOpenUrls(JSON.parse(trimmed), urls); } catch (_) { /* regular chat text */ }
+    }
+    return urls;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((child) => collectOpenUrls(child, urls));
+    return urls;
+  }
+  if (value && typeof value === 'object') {
+    const click = value.clickEvent || value.click_event;
+    if (click && String(click.action).toLowerCase() === 'open_url') urls.push(click.url || click.value);
+    Object.values(value).forEach((child) => collectOpenUrls(child, urls));
+  }
+  return urls;
+}
+
+async function main() {
+  assert(host === '127.0.0.1' || host === 'localhost', 'refusing to connect anywhere except loopback');
+  assert(port > 0 && port < 65536, 'MC_PORT must be a valid localhost port');
+  assert(process.env.MC_E2E_ALLOW_EMPTY_LOOPBACK === '1',
+    'set MC_E2E_ALLOW_EMPTY_LOOPBACK=1 only for a disposable localhost test stack');
+  assert(receiverName !== senderName, 'the two test usernames must differ');
+  const status = await ping();
+  assert(status.players.online === 0,
+    `refusing to run with existing players online (${status.players.online}); this test logs in two offline clients`);
+  assert(status.players.max >= 2, 'the server must have room for two test clients');
+
+  const receiver = await connect(receiverName);
+  // Paper's same-address connection throttle rejects offline clients that join too close together.
+  await sleep(5200);
+  const sender = await connect(senderName);
+  await sleep(4500);
+
+  receiver.chat('/server paper-1');
+  sender.chat('/server paper-2');
+  await sleep(5000);
+
+  let cursor = received.get(receiverName).length;
+  receiver.chat('/lunachat status');
+  const statusEntries = await waitFor(receiverName, cursor,
+    (entry) => entry.raw.includes('LunaChat integration:'), 'network integration status');
+  const networkStatus = statusEntries.find((entry) => entry.raw.includes('LunaChat integration:'));
+  assert(networkStatus.raw.includes('READY'), `Paper network edge is not READY: ${networkStatus.raw}`);
+
+  cursor = received.get(receiverName).length;
+  receiver.chat('/lunachat translate on');
+  await waitFor(receiverName, cursor, (entry) => entry.raw.includes('受信翻訳をON'), 'translation-enable confirmation');
+  cursor = received.get(receiverName).length;
+  receiver.chat('/lunachat locale ja');
+  await waitFor(receiverName, cursor,
+    (entry) => entry.raw.includes('翻訳先言語を ja に設定しました'),
+    'Japanese locale confirmation');
+  cursor = received.get(senderName).length;
+  sender.chat('/lunachat locale en');
+  await waitFor(senderName, cursor,
+    (entry) => entry.raw.includes('翻訳先言語を en に設定しました'),
+    'English locale confirmation');
+
+  const helloCursor = received.get(receiverName).length;
+  const senderHelloCursor = received.get(senderName).length;
+  sender.chat('hello');
+  await waitFor(receiverName, helloCursor,
+    (entry) => entry.raw.includes('こんにちは') && entry.raw.includes('hello'), 'translated hello');
+  await assertCount(receiverName, helloCursor,
+    (entry) => entry.raw.includes('こんにちは') && entry.raw.includes('hello'), 1, 'translated hello');
+  await waitFor(senderName, senderHelloCursor, (entry) => entry.raw.includes('hello'), 'sender hello echo');
+  await assertCount(senderName, senderHelloCursor, (entry) => entry.raw.includes('hello'), 1, 'sender hello echo');
+
+  const fallback = `LC-FALLBACK-${Date.now()}`;
+  const fallbackCursor = received.get(receiverName).length;
+  sender.chat(fallback);
+  await waitFor(receiverName, fallbackCursor, (entry) => entry.raw.includes(fallback), 'unmapped fallback');
+  await assertCount(receiverName, fallbackCursor, (entry) => entry.raw.includes(fallback), 1, 'unmapped fallback');
+
+  const urlCursor = received.get(receiverName).length;
+  sender.chat(urlPhrase);
+  const urlEntries = await waitFor(receiverName, urlCursor,
+    (entry) => entry.raw.includes('こちら') && entry.raw.includes(url), 'translated URL phrase');
+  await assertCount(receiverName, urlCursor,
+    (entry) => entry.raw.includes('こちら') && entry.raw.includes(url), 1, 'translated URL phrase');
+  const deliveredUrlEntry = urlEntries.find((entry) => entry.raw.includes('こちら') && entry.raw.includes(url));
+  const links = collectOpenUrls(deliveredUrlEntry.packet);
+  assert(links.length === 2, `expected translated and original URLs to be clickable exactly once each; got ${links.length}`);
+  assert(links.every((target) => target === url), `URL click targets include a broken/extended URL: ${JSON.stringify(links)}`);
+
+  cursor = received.get(receiverName).length;
+  receiver.chat('/lunachat translate off');
+  await waitFor(receiverName, cursor,
+    (entry) => entry.raw.includes('受信翻訳をOFFにしました'), 'receiver preference cleanup');
+  cursor = received.get(receiverName).length;
+  receiver.chat('/lunachat locale reset');
+  await waitFor(receiverName, cursor,
+    (entry) => entry.raw.includes('翻訳先言語をMinecraftクライアント設定に戻しました'), 'receiver locale cleanup');
+  cursor = received.get(senderName).length;
+  sender.chat('/lunachat locale reset');
+  await waitFor(senderName, cursor,
+    (entry) => entry.raw.includes('翻訳先言語をMinecraftクライアント設定に戻しました'), 'sender locale cleanup');
+
+  assertClientsHealthy();
+  console.log(`RESULT ${JSON.stringify({ translatedOnce: true, fallbackOnce: true,
+    urlMessageOnce: true, exactUrlClickTargets: links, provider: 'phrase-map (no API key required)' })}`);
+}
+
+main().catch((error) => {
+  console.error(`E2E_FAILURE ${error.stack || error}`);
+  process.exitCode = 1;
+}).finally(async () => {
+  await sleep(250);
+  clients.forEach((client) => {
+    client._lcExpectedEnd = true;
+    client.end();
+  });
+  setTimeout(() => process.exit(), 500);
+});

@@ -78,6 +78,29 @@ mistaken for a successful ignore and catches duplicate delivery. `MC_HOST`,
 respectively. The test binds no additional service ports; it connects to Velocity
 and the stack's loopback RCON ports.
 
+## Automated player-translation network E2E
+
+`network-translation-e2e.js` checks per-player language/enable settings across two Paper edges,
+translated and fallback delivery exactly once, gray original text, and the exact click targets of
+URLs in both translated and original text. It resets the synthetic players' translation
+preferences when the run succeeds. It sends two offline-mode test clients and therefore requires an
+isolated loopback-only stack with no existing players online; the script enforces both conditions
+and requires the explicit `MC_E2E_ALLOW_EMPTY_LOOPBACK=1` opt-in.
+
+Provide exact `hello` and `Visit https://example.org/?x=1&a=2&b=3#abc` phrase mappings so this
+protocol/rendering test does not require an external translation API or credentials:
+
+```sh
+NODE_PATH=/path/to/minecraft-protocol/node_modules \
+MC_HOST=127.0.0.1 \
+MC_PORT=28577 \
+MC_E2E_ALLOW_EMPTY_LOOPBACK=1 \
+node integration-tests/network-translation-e2e.js
+```
+
+The script defaults to Minecraft 26.2 and test usernames `LCProbeJa26` and `LCProbeEn26`;
+`MC_VERSION`, `MC_TRANSLATION_RECEIVER`, and `MC_TRANSLATION_SENDER` can override them.
+
 ## Automated LunaBridge external-publish API E2E
 
 `network-bridge-api-e2e.js` exercises the public Velocity `LunaChatApiProvider`

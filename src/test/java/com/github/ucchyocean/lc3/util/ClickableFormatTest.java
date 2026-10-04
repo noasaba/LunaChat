@@ -109,6 +109,45 @@ public class ClickableFormatTest extends TestCase {
         assertTrue(hasOpenUrlWithText(components, url));
     }
 
+    public void testGrayOriginalKeepsEveryUrlClickableWithExactTarget() {
+        String url = "https://example.org/?x=1&a=2&b=3#abc";
+        String message = "こちら " + url + "\u00A77(Visit " + url + ")\u00A7r";
+        ClickableFormat format = ClickableFormat.makeFormat("%msg", null);
+        format.replace("%msg", message);
+
+        BaseComponent[] components = format.makeTextComponent();
+
+        assertEquals("こちら " + url + "(Visit " + url + ")", makePlainText(components));
+        int clickableUrlCount = 0;
+        for (BaseComponent component : components) {
+            ClickEvent click = component.getClickEvent();
+            if (click != null && click.getAction() == ClickEvent.Action.OPEN_URL) {
+                assertEquals("formatting codes and adjacent source text must not enter a URL target",
+                        url, click.getValue());
+                clickableUrlCount++;
+            }
+        }
+        assertEquals("translated and original URLs should each have exactly one link", 2, clickableUrlCount);
+    }
+
+    public void testBalancedParenthesesStayInsideUrlButSentencePunctuationDoesNot() {
+        String url = "https://example.org/path_(group)";
+        ClickableFormat format = ClickableFormat.makeChannelClickableMessage(
+                "See " + url + ", and " + url + ").", "global");
+        BaseComponent[] components = format.makeTextComponent();
+
+        assertEquals("See " + url + ", and " + url + ").", makePlainText(components));
+        int exactLinkCount = 0;
+        for (BaseComponent component : components) {
+            ClickEvent click = component.getClickEvent();
+            if (click != null && click.getAction() == ClickEvent.Action.OPEN_URL) {
+                assertEquals(url, click.getValue());
+                exactLinkCount++;
+            }
+        }
+        assertEquals("both balanced URL occurrences should link without surrounding punctuation", 2, exactLinkCount);
+    }
+
     public void testSingleTrailingCharacterIsNotDropped() {
         ClickableFormat f = ClickableFormat.makeChannelClickableMessage("x", "global");
         assertEquals("x", Utility.stripColorCode(makeLegacyText(f.makeTextComponent())));
