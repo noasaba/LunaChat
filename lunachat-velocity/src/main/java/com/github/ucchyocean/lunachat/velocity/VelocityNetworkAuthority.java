@@ -1004,9 +1004,16 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     private void sendAttempt(String node, Session session, ReliableOutbox.Attempt attempt) {
-                SecureFrame frame = new SecureFrame(protocolVersion, session.id(), session.epoch(), attempt.sequence(), attempt.frameId(),
+        SecureFrame frame = new SecureFrame(protocolVersion, session.id(), session.epoch(), attempt.sequence(), attempt.frameId(),
                 attempt.logicalMessageId(), FrameType.MESSAGE, Instant.now(), attempt.expiresAt(), attempt.payload());
-        proxy.getServer(node).ifPresent(server -> server.sendPluginMessage(channel, secure.encode(frame)));
+        boolean sent = proxy.getServer(node).map(server -> server.sendPluginMessage(channel, secure.encode(frame)))
+                .orElse(false);
+        if (!sent) {
+            ReliableOutbox outbox = outboxes.get(node);
+            if (outbox != null) outbox.rescheduleUnsent(attempt, Instant.now().plusSeconds(1));
+            logger.debug("Message dispatch deferred because Velocity could not send the plugin message: node={}, logicalId={}",
+                    node, attempt.logicalMessageId());
+        }
     }
 
     private void sendPresenceAttempt(String node, Session session, ReliableOutbox.Attempt attempt) {
@@ -1015,7 +1022,14 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 attempt.expiresAt(), attempt.payload());
         logger.debug("Dispatching presence frame to node {}: frameId={}, logicalId={}, attempt={}",
                 node, attempt.frameId(), attempt.logicalMessageId(), attempt.attempt());
-        proxy.getServer(node).ifPresent(server -> server.sendPluginMessage(channel, secure.encode(frame)));
+        boolean sent = proxy.getServer(node).map(server -> server.sendPluginMessage(channel, secure.encode(frame)))
+                .orElse(false);
+        if (!sent) {
+            ReliableOutbox outbox = presenceOutboxes.get(node);
+            if (outbox != null) outbox.rescheduleUnsent(attempt, Instant.now().plusSeconds(1));
+            logger.debug("Presence dispatch deferred because Velocity could not send the plugin message: node={}, eventId={}",
+                    node, attempt.logicalMessageId());
+        }
     }
 
     private boolean sendNow(String node, UUID sessionId, long epoch, FrameType type, UUID logicalId,

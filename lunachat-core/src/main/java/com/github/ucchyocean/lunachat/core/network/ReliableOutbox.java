@@ -42,6 +42,20 @@ public final class ReliableOutbox {
         }
         return List.copyOf(result);
     }
+    /**
+     * Returns an attempt to the queue when the transport could not send it.
+     * A failed local dispatch is not a network delivery attempt and must not
+     * consume the bounded acknowledgement retry budget.
+     */
+    public synchronized boolean rescheduleUnsent(Attempt attempt, Instant nextAttempt) {
+        Objects.requireNonNull(attempt, "attempt");
+        Objects.requireNonNull(nextAttempt, "nextAttempt");
+        Entry entry = entries.get(attempt.logicalMessageId());
+        if (entry == null || entry.attempts != attempt.attempt()) return false;
+        entry.attempts--;
+        entry.nextAttempt = nextAttempt;
+        return true;
+    }
     public synchronized boolean acknowledge(UUID logicalId) { return entries.remove(logicalId) != null; }
     public synchronized void clear() { entries.clear(); }
     public synchronized Optional<byte[]> payload(UUID logicalId, Instant now) {

@@ -367,6 +367,34 @@ class VelocityExternalPublishTest {
         }
     }
 
+    @Test void unavailablePluginMessageCarrierDoesNotExhaustPublishRetries() throws Exception {
+        try (Harness harness = new Harness(1)) {
+            harness.hello("backend-a");
+            harness.setTransportAvailable("backend-a", false);
+            ExternalMessageRequest request = new ExternalMessageRequest(harness.channel.id(),
+                    new ExternalMessageIdentity("lunabridge:discord", "no-carrier"),
+                    new MessageAuthor.External("lunabridge:discord", "user", "User"),
+                    "hello", Instant.now(), Duration.ofMinutes(5));
+            var result = harness.authority.runtime().messages().publishExternal(request).toCompletableFuture();
+
+            for (int i = 0; i < 20 && harness.outboxSize("backend-a") == 0; i++) {
+                harness.authority.tick();
+                Thread.sleep(5L);
+            }
+            assertEquals(0, harness.sent.stream().filter(frame -> frame.type() == FrameType.MESSAGE).count());
+            assertFalse(result.isDone(), "a local transport failure must not report delivery failure before expiry");
+
+            harness.setTransportAvailable("backend-a", true);
+            Thread.sleep(1_100L);
+            harness.authority.tick();
+
+            SecureFrame delivered = harness.sent.stream().filter(frame -> frame.type() == FrameType.MESSAGE)
+                    .findFirst().orElseThrow();
+            assertTrue(delivered.sequence() > 0);
+            assertEquals(1, harness.outboxSize("backend-a"), "the message is still awaiting its Paper ACK");
+        }
+    }
+
     private static final class Harness implements AutoCloseable {
         private final ChannelDescriptor channel = new ChannelDescriptor(ChannelId.random(), "global", java.util.Set.of(), true);
         private final AcceptedMessageCodec messages = new AcceptedMessageCodec();
@@ -375,6 +403,7 @@ class VelocityExternalPublishTest {
         private final SecureFrameCodec outboundCodec = new SecureFrameCodec(6, SECRET,
                 new ReplayWindow(128), Clock.systemUTC());
         private final List<SecureFrame> sent = new CopyOnWriteArrayList<>();
+        private final Map<String, AtomicReference<Boolean>> transportAvailable = new java.util.concurrent.ConcurrentHashMap<>();
         private final ChannelMessageSink eventTarget = proxy(ChannelMessageSink.class,
                 (method, args) -> method.getName().startsWith("sendPluginMessage") ? true : defaultValue(method.getReturnType()));
         private final ProxyServer proxy;
@@ -396,7 +425,11 @@ class VelocityExternalPublishTest {
             if (joinable) Files.writeString(directory.resolve("membership-import.properties"),
                     "schema=1\nchannel." + channel.id().value() + ".joinable=true\n");
             servers = new ArrayList<>();
-            for (int i = 0; i < backendCount; i++) servers.add(server("backend-" + (char) ('a' + i)));
+            for (int i = 0; i < backendCount; i++) {
+                String name = "backend-" + (char) ('a' + i);
+                transportAvailable.put(name, new AtomicReference<>(true));
+                servers.add(server(name));
+            }
             proxy = proxy(ProxyServer.class, (method, args) -> switch (method.getName()) {
                 case "getAllServers" -> servers;
                 case "getServer" -> Optional.of(servers.stream()
@@ -412,6 +445,7 @@ class VelocityExternalPublishTest {
             return proxy(RegisteredServer.class, (method, args) -> {
                 if (method.getName().equals("getServerInfo")) return info;
                 if (method.getName().equals("sendPluginMessage")) {
+                    if (!transportAvailable.get(name).get()) return false;
                     sent.add(outboundCodec.decode((byte[]) args[1]));
                     return true;
                 }
@@ -433,6 +467,10 @@ class VelocityExternalPublishTest {
 
         private void catalogAck(String backend) {
             catalogAck(backend, List.of(channel), 2, epoch);
+        }
+
+        private void setTransportAvailable(String backend, boolean available) {
+            transportAvailable.get(backend).set(available);
         }
 
         private void catalogAck(String backend, List<ChannelDescriptor> catalog, long sequence, long frameEpoch) {
