@@ -1,6 +1,4 @@
 const mc = require('minecraft-protocol');
-const fs = require('node:fs');
-const net = require('node:net');
 
 const host = process.env.MC_HOST || '127.0.0.1';
 const port = Number(process.env.MC_PORT || 28665);
@@ -13,7 +11,6 @@ const names = {
 };
 const clients = [];
 const received = new Map();
-const rconStatePath = process.env.MC_TEST_STATE;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -110,78 +107,35 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function rconPacket(id, type, body) {
-  const payload = Buffer.from(body, 'utf8');
-  const packet = Buffer.alloc(payload.length + 14);
-  packet.writeInt32LE(payload.length + 10, 0);
-  packet.writeInt32LE(id, 4);
-  packet.writeInt32LE(type, 8);
-  payload.copy(packet, 12);
-  return packet;
+function runAs(player, command) {
+  const client = clients.find((candidate) => candidate._lcE2EUsername === player);
+  assert(client && client._lcE2EConnected && !client._lcE2EFailure,
+    `player command sender is not connected: ${player}`);
+  client.chat(`/${command}`);
 }
 
-function rconCommand(serverName, command) {
-  if (!rconStatePath) throw new Error('MC_TEST_STATE must point to the isolated mctest state.json');
-  const state = JSON.parse(fs.readFileSync(rconStatePath, 'utf8'));
-  const server = state.servers.find((candidate) => candidate.name === serverName);
-  if (!server) throw new Error(`RCON details not found for ${serverName}`);
-
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ host: '127.0.0.1', port: server.rcon_host_port });
-    const authId = 41;
-    const commandId = 42;
-    let buffer = Buffer.alloc(0);
-    let authenticated = false;
-    const timeout = setTimeout(() => {
-      socket.destroy();
-      reject(new Error(`RCON timed out on ${serverName}`));
-    }, 8000);
-    const fail = (error) => {
-      clearTimeout(timeout);
-      socket.destroy();
-      reject(error);
-    };
-    socket.on('error', fail);
-    socket.on('connect', () => socket.write(rconPacket(authId, 3, server.rcon_password)));
-    socket.on('data', (chunk) => {
-      buffer = Buffer.concat([buffer, chunk]);
-      while (buffer.length >= 4) {
-        const packetLength = buffer.readInt32LE(0);
-        if (buffer.length < packetLength + 4) break;
-        const packet = buffer.subarray(0, packetLength + 4);
-        buffer = buffer.subarray(packetLength + 4);
-        const packetId = packet.readInt32LE(4);
-        const body = packet.subarray(12, packet.length - 2).toString('utf8');
-        if (!authenticated) {
-          if (packetId === -1) return fail(new Error(`RCON authentication failed on ${serverName}`));
-          if (packetId !== authId) return fail(new Error(`Unexpected RCON auth response on ${serverName}`));
-          authenticated = true;
-          socket.write(rconPacket(commandId, 2, command));
-        } else if (packetId === commandId) {
-          clearTimeout(timeout);
-          socket.end();
-          resolve(body);
-          return;
-        }
-      }
-    });
-  });
-}
-
-async function runAs(server, player, command) {
-  const response = await rconCommand(server, `lce2e as ${player} ${command}`);
-  assert(response.includes('E2E_DISPATCH_OK'), `player command dispatch failed: ${response}`);
-}
-
-async function runChat(server, player, message) {
-  const response = await rconCommand(server, `lce2e chat ${player} ${message}`);
-  assert(response.includes('E2E_CHAT_OK'), `player chat dispatch failed: ${response}`);
+function runChat(player, message) {
+  const client = clients.find((candidate) => candidate._lcE2EUsername === player);
+  assert(client && client._lcE2EConnected && !client._lcE2EFailure,
+    `chat sender is not connected: ${player}`);
+  client.chat(message);
 }
 
 async function main() {
   if (!['before-restart', 'after-restart'].includes(phase)) {
     throw new Error('phase must be before-restart or after-restart');
   }
+  assert(host === '127.0.0.1' || host === 'localhost', 'refusing to connect anywhere except loopback');
+  assert(port > 0 && port < 65536, 'MC_PORT must be a valid localhost port');
+  assert(process.env.MC_E2E_ALLOW_EMPTY_LOOPBACK === '1',
+    'set MC_E2E_ALLOW_EMPTY_LOOPBACK=1 only for a disposable localhost test stack');
+  assert(new Set(Object.values(names)).size === 3, 'the three test usernames must differ');
+  const status = await new Promise((resolve, reject) => {
+    mc.ping({ host, port }, (error, response) => error ? reject(error) : resolve(response));
+  });
+  assert(status.players.online === 0,
+    `refusing to run with existing players online (${status.players.online}); this test logs in three offline clients`);
+  assert(status.players.max >= 3, 'the server must have room for three test clients');
 
   const viewer = await connect(names.viewer);
   // Paper's connection-throttle rejects multiple offline-mode users from the
@@ -197,25 +151,25 @@ async function main() {
 
   if (phase === 'before-restart') {
     let cursor = received.get(names.viewer).length;
-    await runAs('paper-1', names.viewer, `lunachat ignore ${names.sender}`);
+    runAs(names.viewer, `lunachat ignore ${names.sender}`);
     await waitFor(names.viewer, cursor, names.sender, 'ignore command acknowledgment');
     await sleep(500);
 
     cursor = received.get(names.viewer).length;
-    await runAs('paper-1', names.viewer, 'lunachat ignore list');
+    runAs(names.viewer, 'lunachat ignore list');
     await waitFor(names.viewer, cursor, names.sender, 'ignore list');
 
     const hiddenMarker = `IGNORE-HIDDEN-${Date.now()}`;
     const senderCursor = received.get(names.sender).length;
     const viewerCursor = received.get(names.viewer).length;
-    await runAs('paper-2', names.sender, `tell ${names.viewer} ${hiddenMarker}`);
+    runAs(names.sender, `tell ${names.viewer} ${hiddenMarker}`);
     await waitFor(names.sender, senderCursor, hiddenMarker, 'successful private-message sender echo');
     await assertMessageCount(names.sender, senderCursor, hiddenMarker, 1, 'private-message sender echo');
     await waitForSilence(names.viewer, viewerCursor, hiddenMarker, 'ignored private message');
 
     const visibleMarker = `IGNORE-OTHER-RECIPIENT-${Date.now()}`;
     const observerCursor = received.get(names.observer).length;
-    await runAs('paper-2', names.sender, `tell ${names.observer} ${visibleMarker}`);
+    runAs(names.sender, `tell ${names.observer} ${visibleMarker}`);
     await waitFor(names.observer, observerCursor, visibleMarker, 'private message to a non-ignoring recipient');
     await assertMessageCount(names.observer, observerCursor, visibleMarker, 1,
       'private message to a non-ignoring recipient');
@@ -223,7 +177,7 @@ async function main() {
     const hiddenChatMarker = `IGNORE-CHAT-HIDDEN-${Date.now()}`;
     const observerChatCursor = received.get(names.observer).length;
     const viewerChatCursor = received.get(names.viewer).length;
-    await runChat('paper-2', names.sender, hiddenChatMarker);
+    runChat(names.sender, hiddenChatMarker);
     await waitFor(names.observer, observerChatCursor, hiddenChatMarker, 'chat visible to a different recipient');
     await assertMessageCount(names.observer, observerChatCursor, hiddenChatMarker, 1,
       'network chat to a different recipient');
@@ -235,13 +189,13 @@ async function main() {
       hiddenChatMarker })}`);
   } else {
     let cursor = received.get(names.viewer).length;
-    await runAs('paper-1', names.viewer, 'lunachat ignore list');
+    runAs(names.viewer, 'lunachat ignore list');
     await waitFor(names.viewer, cursor, names.sender, 'ignore list restored after Velocity restart');
 
     const hiddenMarker = `IGNORE-PERSISTED-${Date.now()}`;
     const senderCursor = received.get(names.sender).length;
     const viewerCursor = received.get(names.viewer).length;
-    await runAs('paper-2', names.sender, `tell ${names.viewer} ${hiddenMarker}`);
+    runAs(names.sender, `tell ${names.viewer} ${hiddenMarker}`);
     await waitFor(names.sender, senderCursor, hiddenMarker, 'successful persisted private-message sender echo');
     await assertMessageCount(names.sender, senderCursor, hiddenMarker, 1,
       'persisted private-message sender echo');
@@ -251,7 +205,7 @@ async function main() {
     const hiddenChatMarker = `IGNORE-CHAT-PERSISTED-${Date.now()}`;
     const observerChatCursor = received.get(names.observer).length;
     const viewerChatCursor = received.get(names.viewer).length;
-    await runChat('paper-2', names.sender, hiddenChatMarker);
+    runChat(names.sender, hiddenChatMarker);
     await waitFor(names.observer, observerChatCursor, hiddenChatMarker,
       'network chat after Velocity restart to a different recipient');
     await assertMessageCount(names.observer, observerChatCursor, hiddenChatMarker, 1,
@@ -260,20 +214,20 @@ async function main() {
       'persisted ignore after Velocity restart');
 
     cursor = received.get(names.viewer).length;
-    await runAs('paper-1', names.viewer, `lunachat unignore ${names.sender}`);
+    runAs(names.viewer, `lunachat unignore ${names.sender}`);
     await waitFor(names.viewer, cursor, names.sender, 'unignore command acknowledgment');
     await sleep(500);
 
     const visibleMarker = `IGNORE-REMOVED-${Date.now()}`;
     const viewerCursorAfterUnignore = received.get(names.viewer).length;
-    await runAs('paper-2', names.sender, `tell ${names.viewer} ${visibleMarker}`);
+    runAs(names.sender, `tell ${names.viewer} ${visibleMarker}`);
     await waitFor(names.viewer, viewerCursorAfterUnignore, visibleMarker, 'private message after unignore');
     await assertMessageCount(names.viewer, viewerCursorAfterUnignore, visibleMarker, 1,
       'private message after unignore');
 
     const visibleChatMarker = `IGNORE-CHAT-REMOVED-${Date.now()}`;
     const viewerVisibleChatCursor = received.get(names.viewer).length;
-    await runChat('paper-2', names.sender, visibleChatMarker);
+    runChat(names.sender, visibleChatMarker);
     await waitFor(names.viewer, viewerVisibleChatCursor, visibleChatMarker,
       'network chat after unignore');
     await assertMessageCount(names.viewer, viewerVisibleChatCursor, visibleChatMarker, 1,

@@ -37,46 +37,32 @@ OrbStack Docker socket was absent.
 `network-ignore-e2e.js` verifies `/lunachat ignore`, cross-server private tells,
 network chat filtering, unaffected recipients, unignore behavior, and
 preference persistence across a Velocity restart. It connects three offline
-Minecraft protocol clients to Velocity. Since those clients cannot execute
-Paper player commands/chat as authenticated Bukkit `Player`s, the test invokes
-the real Bukkit player paths through the test-only `LunaChatE2EDriver` plugin
-over each isolated Paper server's loopback RCON port.
+Minecraft protocol clients to Velocity and sends commands/chat as those players,
+exercising the same Paper player paths as actual users without RCON or a
+test-only Paper driver.
 
-Use only a disposable two-Paper/one-Velocity test stack. Build the driver with:
-
-```sh
-mvn -o -f integration-tests/e2e-driver/pom.xml package
-```
-
-Install the resulting `integration-tests/e2e-driver/target/lunachat-e2e-driver-1.0.0.jar`
-on both Paper test servers, and install the same freshly built LunaChat version
-on Velocity and both Paper servers. Configure both Papers as `network_edge`
-with the same test-only shared secret, then start all three servers. The
-`LunaChatE2EDriver` command is `lce2e`; it is deliberately test-only and must
-never be installed on production servers. Keep RCON bound to loopback and do
-not commit or print mctest's `state.json`, which contains its RCON credentials.
-
-Set `MC_TEST_STATE` to that isolated stack's `state.json`, `NODE_PATH` to the
-directory containing `minecraft-protocol`, and `MC_PORT` to the Velocity host
-port. Then run the first phase:
+Use only a disposable two-Paper/one-Velocity stack with both Paper edges
+configured for the same test-only shared secret. The script refuses non-loopback
+hosts, requires an explicit opt-in, and refuses to run while any player is
+online. Set `NODE_PATH` to the directory containing `minecraft-protocol` and
+`MC_PORT` to the Velocity host port. Then run the first phase:
 
 ```sh
-MC_TEST_STATE=/path/to/isolated/state.json \
 NODE_PATH=/path/to/mctest/client/node_modules \
-MC_PORT=28665 node integration-tests/network-ignore-e2e.js before-restart
+MC_HOST=127.0.0.1 \
+MC_PORT=28577 \
+MC_E2E_ALLOW_EMPTY_LOOPBACK=1 \
+node integration-tests/network-ignore-e2e.js before-restart
 ```
 
 After it reports `RESULT`, restart only the isolated Velocity process (leave
 both Paper servers running), then run the same command with
 `after-restart`. The test logs synthetic chat packets and fails on any missing
 or unexpectedly visible marker. It also fails if a client errors or disconnects
-during a phase, and verifies that visible marker messages arrive exactly once
-after a settling interval. This prevents a disconnected client from being
-mistaken for a successful ignore and catches duplicate delivery. `MC_HOST`,
-`MC_VERSION`, and the three player names can be overridden with `MC_HOST`,
-`MC_VERSION`, `MC_IGNORE_VIEWER`, `MC_IGNORE_SENDER`, and `MC_IGNORE_OBSERVER`
-respectively. The test binds no additional service ports; it connects to Velocity
-and the stack's loopback RCON ports.
+during a phase and verifies that visible marker messages arrive exactly once
+after a settling interval. `MC_HOST`, `MC_VERSION`, `MC_IGNORE_VIEWER`,
+`MC_IGNORE_SENDER`, and `MC_IGNORE_OBSERVER` can override the defaults. The test
+binds no additional service ports; it only connects to Velocity.
 
 ## Automated player-translation network E2E
 
