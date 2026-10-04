@@ -231,11 +231,38 @@ public class PaperTranslationDispatcherTest {
             String warning = ollamaRecords.stream().map(LogRecord::getMessage)
                     .filter(message -> message.contains("provider ollama is unavailable"))
                     .findFirst().orElseThrow();
-            assertTrue(warning.contains("translation.providers.ollama.model is blank"));
+            assertTrue(warning.contains("translation.providers.ollama.model"));
             assertFalse(warning.contains("API key"));
         } finally {
             ollamaLogger.getHandlers()[0].close();
             ollamaLogger.removeHandler(ollamaLogger.getHandlers()[0]);
+        }
+
+        java.io.File invalidOllamaUrlDirectory = temporary.newFolder("invalid-ollama-url");
+        Files.writeString(invalidOllamaUrlDirectory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  provider: ollama\n  providers:\n"
+                        + "    ollama:\n      base-url: ftp://example.test/api\n"
+                        + "      model: local-test-model\nngword: []\n");
+        LunaChatConfig invalidOllamaConfig = new LunaChatConfig(invalidOllamaUrlDirectory, null);
+        var ollamaStatus = PaperTranslationDispatcher.translationRuntimeStatus(invalidOllamaConfig, name -> null);
+        assertFalse(ollamaStatus.ready());
+        assertTrue(ollamaStatus.reason().contains("translation.providers.ollama.base-url"));
+        assertTrue(ollamaStatus.reason().contains("absolute HTTP(S) URI with a host"));
+        assertFalse(ollamaStatus.toAdminMessage().contains("ftp://example.test/api"));
+        List<LogRecord> invalidOllamaRecords = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Logger invalidOllamaLogger = translationTestLogger(invalidOllamaRecords);
+        try (PaperTranslationDispatcher dispatcher = PaperTranslationDispatcher.create(
+                invalidOllamaConfig, invalidOllamaLogger,
+                PlayerTranslationPreferences.inMemory(), name -> null)) {
+            assertNull("invalid Ollama URL must be rejected before provider construction", dispatcher);
+            String warning = invalidOllamaRecords.stream().map(LogRecord::getMessage)
+                    .filter(message -> message.contains("provider ollama is unavailable"))
+                    .findFirst().orElseThrow();
+            assertTrue(warning.contains("translation.providers.ollama.base-url"));
+            assertFalse(warning.contains("ftp://example.test/api"));
+        } finally {
+            invalidOllamaLogger.getHandlers()[0].close();
+            invalidOllamaLogger.removeHandler(invalidOllamaLogger.getHandlers()[0]);
         }
 
         java.io.File compatibleDirectory = temporary.newFolder("missing-compatible-settings");

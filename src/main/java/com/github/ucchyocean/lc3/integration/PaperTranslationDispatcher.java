@@ -303,10 +303,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         } else if ("deepseek".equals(provider) && model.isBlank()) {
             problems.add("translation.providers.deepseek.model is blank");
         }
-        if ("ollama".equals(provider) && model.isBlank()) {
-            problems.add("translation.providers.ollama.model is blank");
-        }
-        if ("openai-compatible".equals(provider)) {
+        if ("ollama".equals(provider) || "openai-compatible".equals(provider)) {
             String settingsProblem = missingSettings(provider, config);
             if (settingsProblem != null) problems.add(settingsProblem);
         }
@@ -317,14 +314,23 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     private static String missingSettings(String provider, LunaChatConfig config) {
         if ("ollama".equals(provider)) {
-            return config.getTranslationOllamaModel().isBlank()
-                    ? "translation.providers.ollama.model is blank" : null;
+            List<String> missingSettings = new ArrayList<>();
+            if (config.getTranslationOllamaBaseUrl().isBlank()) {
+                missingSettings.add("translation.providers.ollama.base-url");
+            } else if (invalidHttpBaseUrl(config.getTranslationOllamaBaseUrl())) {
+                missingSettings.add("translation.providers.ollama.base-url must be an absolute HTTP(S) URI with a host");
+            }
+            if (config.getTranslationOllamaModel().isBlank()) {
+                missingSettings.add("translation.providers.ollama.model");
+            }
+            return missingSettings.isEmpty() ? null
+                    : "invalid or missing setting(s): " + String.join(", ", missingSettings);
         }
         if ("openai-compatible".equals(provider)) {
             List<String> missingSettings = new ArrayList<>();
             if (config.getTranslationCompatibleBaseUrl().isBlank()) {
                 missingSettings.add("translation.providers.openai-compatible.base-url");
-            } else if (invalidCompatibleBaseUrl(config.getTranslationCompatibleBaseUrl())) {
+            } else if (invalidHttpBaseUrl(config.getTranslationCompatibleBaseUrl())) {
                 missingSettings.add("translation.providers.openai-compatible.base-url must be an absolute HTTP(S) URI with a host");
             }
             if (config.getTranslationCompatibleModel().isBlank()) {
@@ -336,7 +342,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         return null;
     }
 
-    private static boolean invalidCompatibleBaseUrl(String baseUrl) {
+    private static boolean invalidHttpBaseUrl(String baseUrl) {
         try {
             URI uri = URI.create(baseUrl.strip());
             String scheme = uri.getScheme();
