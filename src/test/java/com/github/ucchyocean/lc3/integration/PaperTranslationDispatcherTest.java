@@ -189,6 +189,127 @@ public class PaperTranslationDispatcherTest {
     }
 
     @Test
+    public void missingGeminiKeyDiagnosticNamesTheConfiguredEnvironmentVariable() throws Exception {
+        java.io.File directory = temporary.newFolder("missing-gemini-key");
+        Files.writeString(directory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  provider: gemini\n"
+                        + "  providers:\n    gemini:\n      api-key-env: LC_TEST_GEMINI_KEY\nngword: []\n");
+        List<LogRecord> records = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Logger logger = translationTestLogger(records);
+        try (PaperTranslationDispatcher dispatcher = PaperTranslationDispatcher.create(
+                new LunaChatConfig(directory, null), logger, PlayerTranslationPreferences.inMemory(), name -> null)) {
+            assertNull("without a phrase book or API key, translation should be inactive", dispatcher);
+            String warning = records.stream().map(LogRecord::getMessage)
+                    .filter(message -> message.contains("provider gemini is unavailable"))
+                    .findFirst().orElseThrow();
+            assertTrue(warning.contains("environment variable LC_TEST_GEMINI_KEY is not set or is empty"));
+            assertTrue(warning.contains("messages remain untranslated"));
+            assertFalse(warning.contains("API key value"));
+        } finally {
+            logger.getHandlers()[0].close();
+            logger.removeHandler(logger.getHandlers()[0]);
+        }
+    }
+
+    @Test
+    public void missingOllamaModelAndCompatibleEndpointReportTheirActualSettings() throws Exception {
+        java.io.File ollamaDirectory = temporary.newFolder("missing-ollama-model");
+        Files.writeString(ollamaDirectory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  provider: ollama\n  providers:\n"
+                        + "    ollama:\n      model: ''\nngword: []\n");
+        List<LogRecord> ollamaRecords = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Logger ollamaLogger = translationTestLogger(ollamaRecords);
+        try (PaperTranslationDispatcher dispatcher = PaperTranslationDispatcher.create(
+                new LunaChatConfig(ollamaDirectory, null), ollamaLogger,
+                PlayerTranslationPreferences.inMemory(), name -> null)) {
+            assertNull(dispatcher);
+            String warning = ollamaRecords.stream().map(LogRecord::getMessage)
+                    .filter(message -> message.contains("provider ollama is unavailable"))
+                    .findFirst().orElseThrow();
+            assertTrue(warning.contains("translation.providers.ollama.model is blank"));
+            assertFalse(warning.contains("API key"));
+        } finally {
+            ollamaLogger.getHandlers()[0].close();
+            ollamaLogger.removeHandler(ollamaLogger.getHandlers()[0]);
+        }
+
+        java.io.File compatibleDirectory = temporary.newFolder("missing-compatible-settings");
+        Files.writeString(compatibleDirectory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  provider: openai-compatible\nngword: []\n");
+        List<LogRecord> compatibleRecords = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Logger compatibleLogger = translationTestLogger(compatibleRecords);
+        try (PaperTranslationDispatcher dispatcher = PaperTranslationDispatcher.create(
+                new LunaChatConfig(compatibleDirectory, null), compatibleLogger,
+                PlayerTranslationPreferences.inMemory(), name -> null)) {
+            assertNull(dispatcher);
+            String warning = compatibleRecords.stream().map(LogRecord::getMessage)
+                    .filter(message -> message.contains("provider openai-compatible is unavailable"))
+                    .findFirst().orElseThrow();
+            assertTrue(warning.contains("translation.providers.openai-compatible.base-url"));
+            assertTrue(warning.contains("translation.providers.openai-compatible.model"));
+            assertFalse(warning.contains("API key"));
+        } finally {
+            compatibleLogger.getHandlers()[0].close();
+            compatibleLogger.removeHandler(compatibleLogger.getHandlers()[0]);
+        }
+
+        java.io.File invalidUrlDirectory = temporary.newFolder("invalid-compatible-url");
+        Files.writeString(invalidUrlDirectory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  provider: openai-compatible\n  providers:\n"
+                        + "    openai-compatible:\n      base-url: ftp://example.test/v1\n"
+                        + "      model: local-test-model\nngword: []\n");
+        List<LogRecord> invalidUrlRecords = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Logger invalidUrlLogger = translationTestLogger(invalidUrlRecords);
+        try (PaperTranslationDispatcher dispatcher = PaperTranslationDispatcher.create(
+                new LunaChatConfig(invalidUrlDirectory, null), invalidUrlLogger,
+                PlayerTranslationPreferences.inMemory(), name -> null)) {
+            assertNull(dispatcher);
+            String warning = invalidUrlRecords.stream().map(LogRecord::getMessage)
+                    .filter(message -> message.contains("provider openai-compatible is unavailable"))
+                    .findFirst().orElseThrow();
+            assertTrue(warning.contains("base-url must be an absolute HTTP(S) URI with a host"));
+        } finally {
+            invalidUrlLogger.getHandlers()[0].close();
+            invalidUrlLogger.removeHandler(invalidUrlLogger.getHandlers()[0]);
+        }
+    }
+
+    @Test
+    public void compatibleProviderReportsCredentialsAsOptionalWhenNoKeyIsSet() throws Exception {
+        java.io.File directory = temporary.newFolder("optional-compatible-key");
+        Files.writeString(directory.toPath().resolve("config.yml"),
+                "translation:\n  enabled: true\n  provider: openai-compatible\n  providers:\n"
+                        + "    openai-compatible:\n      base-url: http://127.0.0.1:1/v1\n"
+                        + "      model: local-test-model\n      api-key-env: LC_TEST_OPTIONAL_KEY\nngword: []\n");
+        List<LogRecord> records = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Logger logger = translationTestLogger(records);
+        try (PaperTranslationDispatcher dispatcher = PaperTranslationDispatcher.create(
+                new LunaChatConfig(directory, null), logger, PlayerTranslationPreferences.inMemory(), name -> null)) {
+            assertNotNull(dispatcher);
+            String info = records.stream().map(LogRecord::getMessage)
+                    .filter(message -> message.contains("translation enabled: provider=openai-compatible"))
+                    .findFirst().orElseThrow();
+            assertTrue(info.contains("credentials optional, not configured"));
+            assertFalse(info.contains("credentials configured"));
+        } finally {
+            logger.getHandlers()[0].close();
+            logger.removeHandler(logger.getHandlers()[0]);
+        }
+    }
+
+    private static Logger translationTestLogger(List<LogRecord> records) {
+        Logger logger = Logger.getLogger("LunaChatTranslationConfigTest-" + java.util.UUID.randomUUID());
+        logger.setUseParentHandlers(false);
+        logger.setLevel(Level.ALL);
+        logger.addHandler(new Handler() {
+            @Override public void publish(LogRecord record) { records.add(record); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        });
+        return logger;
+    }
+
+    @Test
     public void geminiPromptChangeDoesNotReuseOldCachedJsonWrappers() {
         assertEquals("lunachat-gemini-translation-v2",
                 PaperTranslationDispatcher.translationPromptVersion("gemini"));

@@ -11,9 +11,11 @@ visible.
 Set `translation.enabled: true` in each Paper `config.yml`, choose one provider,
 and configure its model/base URL as applicable. API credentials are read from
 the configured environment-variable name. They are never printed or included
-in provider error diagnostics. The startup message `credentials configured`
-means only that the configured environment variable is non-empty; it does not
-validate the key or the provider account. Runtime fallback warnings identify
+in provider error diagnostics. Startup warnings name a missing environment
+variable or provider setting; for example, they distinguish a missing API key
+from a missing compatible endpoint URL or model. The startup message
+`credentials configured` means only that the configured environment variable
+is non-empty; it does not validate the key or the provider account. Runtime fallback warnings identify
 the provider, model, and fallback status at most once per minute per status.
 They never log the chat body, credential, or provider response body. For
 example, an OpenAI-compatible endpoint uses:
@@ -68,12 +70,12 @@ translation:
 
 `GEMINI_API_KEY` must be present in the environment inherited by **each Paper
 process** before it starts. Merely entering the environment-variable name in
-YAML does not configure the credential. At startup, check that LunaChat does
-not warn that the Gemini provider has no configured API key; that warning
-means translation requests will fall back to the original text and no Gemini
-request will be sent. A “credentials configured” startup message only checks
-that the variable is non-empty, not that the key is valid; a real translation
-is needed to verify provider access.
+YAML does not configure the credential. If startup reports that provider
+`gemini` is unavailable because `GEMINI_API_KEY` is not set or is empty,
+provider requests will not be sent; messages remain original except for any
+matching custom phrase mappings. A “credentials configured” startup message
+only checks that the variable is non-empty, not that the key is valid; a real
+translation is needed to verify provider access.
 
 An opt-in adapter-level live API check is available for maintainers with a
 rotated test key. It makes one short request and verifies that a protected URL

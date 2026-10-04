@@ -36,6 +36,7 @@ import java.util.Collection;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.logging.Logger;
 
 /** Paper-local player language preferences and translated delivery. */
@@ -116,6 +117,11 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger,
             PlayerTranslationPreferences preferences) {
+        return create(config, logger, preferences, System::getenv);
+    }
+
+    static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger,
+            PlayerTranslationPreferences preferences, Function<String, String> environmentLookup) {
         TranslationPhraseBook phraseBook = loadPhraseBook(logger);
         if (!config.isTranslationEnabled()) return null;
         String providerId = config.getTranslationProvider();
@@ -126,51 +132,63 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         try {
             switch (providerId) {
                 case "deepl" -> {
-                    String key = environment(config.getTranslationDeepLKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
+                    String key = environment(config.getTranslationDeepLKeyEnv(), environmentLookup);
+                    if (key.isBlank()) return unavailable(logger, providerId,
+                            missingEnvironmentVariable(config.getTranslationDeepLKeyEnv()), config, phraseBook,
+                            preferences);
                     boolean free = key.endsWith(":fx");
                     provider = new DeepLTranslationProvider(client, key, free, timeout);
                     model = free ? "deepl-free" : "deepl-pro";
                 }
                 case "google", "google-cloud" -> {
-                    String key = environment(config.getTranslationGoogleKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
+                    String key = environment(config.getTranslationGoogleKeyEnv(), environmentLookup);
+                    if (key.isBlank()) return unavailable(logger, providerId,
+                            missingEnvironmentVariable(config.getTranslationGoogleKeyEnv()), config, phraseBook,
+                            preferences);
                     provider = new GoogleCloudTranslationProvider(client, key, timeout);
                     model = "cloud-translation-v2";
                 }
                 case "openai" -> {
-                    String key = environment(config.getTranslationOpenAiKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
+                    String key = environment(config.getTranslationOpenAiKeyEnv(), environmentLookup);
+                    if (key.isBlank()) return unavailable(logger, providerId,
+                            missingEnvironmentVariable(config.getTranslationOpenAiKeyEnv()), config, phraseBook,
+                            preferences);
                     model = config.getTranslationOpenAiModel();
                     provider = OpenAiCompatibleTranslationProvider.openAi(client, key, model, timeout);
                 }
                 case "gemini" -> {
-                    String key = environment(config.getTranslationGeminiKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
+                    String key = environment(config.getTranslationGeminiKeyEnv(), environmentLookup);
+                    if (key.isBlank()) return unavailable(logger, providerId,
+                            missingEnvironmentVariable(config.getTranslationGeminiKeyEnv()), config, phraseBook,
+                            preferences);
                     model = config.getTranslationGeminiModel();
                     provider = new GeminiTranslationProvider(client, key, model, timeout);
                 }
                 case "deepseek" -> {
-                    String key = environment(config.getTranslationDeepSeekKeyEnv());
-                    if (key.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
+                    String key = environment(config.getTranslationDeepSeekKeyEnv(), environmentLookup);
+                    if (key.isBlank()) return unavailable(logger, providerId,
+                            missingEnvironmentVariable(config.getTranslationDeepSeekKeyEnv()), config, phraseBook,
+                            preferences);
                     model = config.getTranslationDeepSeekModel();
                     provider = OpenAiCompatibleTranslationProvider.deepSeek(client, key, model, timeout);
                 }
                 case "ollama" -> {
                     model = config.getTranslationOllamaModel();
-                    if (model.isBlank()) return unavailable(logger, providerId, config, phraseBook, preferences);
+                    String missingSettings = missingSettings(providerId, config);
+                    if (missingSettings != null) return unavailable(logger, providerId, missingSettings, config,
+                            phraseBook, preferences);
                     provider = OpenAiCompatibleTranslationProvider.ollama(client,
                             config.getTranslationOllamaBaseUrl(), model, timeout);
                 }
                 case "openai-compatible" -> {
-                    if (config.getTranslationCompatibleBaseUrl().isBlank()
-                            || config.getTranslationCompatibleModel().isBlank()) {
-                        return unavailable(logger, providerId, config, phraseBook, preferences);
-                    }
+                    String missingSettings = missingSettings(providerId, config);
+                    if (missingSettings != null) return unavailable(logger, providerId, missingSettings, config,
+                            phraseBook, preferences);
                     model = config.getTranslationCompatibleModel();
+                    String key = environment(config.getTranslationCompatibleKeyEnv(), environmentLookup);
                     provider = new OpenAiCompatibleTranslationProvider(client,
                             URI.create(config.getTranslationCompatibleBaseUrl()),
-                            environment(config.getTranslationCompatibleKeyEnv()), model, Map.of(), timeout);
+                            key, model, Map.of(), timeout);
                 }
                 default -> {
                     logger.warning("LunaChat translation is enabled but provider is unknown; messages remain untranslated.");
@@ -186,7 +204,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                     config.getTranslationMaximumConcurrentRequests(), config.getTranslationRequestsPerMinute(),
                     5, Duration.ofSeconds(30));
             TranslationService service;
-            LunaChatBukkit plugin = LunaChatBukkit.getInstance();
+            LunaChatBukkit plugin = pluginInstance();
             if (config.isTranslationCacheEnabled() && plugin != null) {
                 try {
                     TranslationCache cache = new SqliteTranslationCache(
@@ -202,7 +220,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 service = new TranslationService(provider, serviceConfig);
             }
             logger.info("LunaChat translation enabled: provider=" + providerId + " (credentials "
-                    + (requiresCredential(providerId) ? "configured" : "not required") + ")");
+                    + credentialStatus(providerId, config, environmentLookup) + ")");
             return new PaperTranslationDispatcher(config, service,
                     new TranslationProfile(providerId, model, translationPromptVersion(providerId)),
                     phraseBook, preferences, logger);
@@ -213,7 +231,52 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
     }
 
-    private static boolean requiresCredential(String provider) { return !provider.equals("ollama"); }
+    private static String credentialStatus(String provider, LunaChatConfig config,
+            Function<String, String> environmentLookup) {
+        if ("ollama".equals(provider)) return "not required";
+        if ("openai-compatible".equals(provider)) {
+            return environment(config.getTranslationCompatibleKeyEnv(), environmentLookup).isBlank()
+                    ? "optional, not configured" : "optional, configured";
+        }
+        return "configured";
+    }
+
+    private static String missingSettings(String provider, LunaChatConfig config) {
+        if ("ollama".equals(provider)) {
+            return config.getTranslationOllamaModel().isBlank()
+                    ? "translation.providers.ollama.model is blank" : null;
+        }
+        if ("openai-compatible".equals(provider)) {
+            List<String> missingSettings = new ArrayList<>();
+            if (config.getTranslationCompatibleBaseUrl().isBlank()) {
+                missingSettings.add("translation.providers.openai-compatible.base-url");
+            } else if (invalidCompatibleBaseUrl(config.getTranslationCompatibleBaseUrl())) {
+                missingSettings.add("translation.providers.openai-compatible.base-url must be an absolute HTTP(S) URI with a host");
+            }
+            if (config.getTranslationCompatibleModel().isBlank()) {
+                missingSettings.add("translation.providers.openai-compatible.model");
+            }
+            return missingSettings.isEmpty() ? null
+                    : "required setting(s) blank: " + String.join(", ", missingSettings);
+        }
+        return null;
+    }
+
+    private static boolean invalidCompatibleBaseUrl(String baseUrl) {
+        try {
+            URI uri = URI.create(baseUrl.strip());
+            String scheme = uri.getScheme();
+            return uri.getHost() == null || !("http".equalsIgnoreCase(scheme)
+                    || "https".equalsIgnoreCase(scheme));
+        } catch (IllegalArgumentException invalidUri) {
+            return true;
+        }
+    }
+
+    private static String missingEnvironmentVariable(String name) {
+        if (name == null || name.isBlank()) return "API-key environment-variable name is blank";
+        return "environment variable " + name.strip() + " is not set or is empty";
+    }
 
     static String translationPromptVersion(String provider) {
         return "gemini".equals(provider) ? "lunachat-gemini-translation-v2" : "lunachat-translation-v1";
@@ -228,9 +291,9 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         return new TranslationCacheCapacities(maximumSize, maximumSize);
     }
 
-    private static PaperTranslationDispatcher unavailable(Logger logger, String provider, LunaChatConfig config,
-            TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences) {
-        logger.warning("LunaChat translation provider " + provider + " has no configured API key; "
+    private static PaperTranslationDispatcher unavailable(Logger logger, String provider, String reason,
+            LunaChatConfig config, TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences) {
+        logger.warning("LunaChat translation provider " + provider + " is unavailable: " + reason + "; "
                 + (phraseBook.isEmpty() ? "messages remain untranslated." : "only custom phrase mappings are active."));
         return phraseBook.isEmpty() ? null : phrasesOnly(config, phraseBook, preferences, logger);
     }
@@ -246,7 +309,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     static List<TranslationPhraseBook.Entry> loadPhraseEntries(Logger logger) {
-        LunaChatBukkit plugin = LunaChatBukkit.getInstance();
+        LunaChatBukkit plugin = pluginInstance();
         if (plugin == null) return List.of();
         File file = new File(plugin.getDataFolder(), "translation-phrases.yml");
         if (!file.isFile()) {
@@ -307,10 +370,14 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         phraseBook = TranslationPhraseBook.of(loadPhraseEntries(logger));
     }
 
-    private static String environment(String name) {
+    private static String environment(String name, Function<String, String> environmentLookup) {
         if (name == null || name.isBlank()) return "";
-        String value = System.getenv(name.strip());
+        String value = environmentLookup.apply(name.strip());
         return value == null ? "" : value.strip();
+    }
+
+    private static LunaChatBukkit pluginInstance() {
+        return Bukkit.getServer() == null ? null : LunaChatBukkit.getInstance();
     }
 
     /**
