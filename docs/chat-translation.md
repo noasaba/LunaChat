@@ -75,6 +75,21 @@ request will be sent. A “credentials configured” startup message only checks
 that the variable is non-empty, not that the key is valid; a real translation
 is needed to verify provider access.
 
+An opt-in adapter-level live API check is available for maintainers with a
+rotated test key. It makes one short request and verifies that a protected URL
+survives; normal builds skip it and make no external request. Set
+`GEMINI_API_KEY` in the Maven process environment and explicitly enable the
+request:
+
+```sh
+LUNACHAT_GEMINI_LIVE_TEST=1 mvn -o -pl lunachat-paper -am \
+  -Dtest=GeminiLiveApiIntegrationTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+This validates the real Gemini API adapter only; it does not replace the
+multi-process Paper/Velocity/LunaBridge E2E test.
+
 The implementation uses JDK `HttpClient` and the Gson dependency already
 shaded by LunaChat. The official provider SDKs and LangChain4j would add larger
 transitive dependency sets/class-loader surface for this simple translate-text
