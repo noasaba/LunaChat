@@ -101,15 +101,26 @@ LunaBridge in a network topology must run on Velocity and keep its Discord
 mapping there, keyed by the authority ChannelId. LunaChat has no Discord/JDA
 dependency and Paper-side mappings are not consulted in network mode.
 
-## Explicit initial limitations
+## Current network semantics and limitations
 
-Wire v6 routes accepted channel messages and external publishes. Existing
-network-wide membership, invite, mute/ban mutation, and cross-backend `/tell`
-and `/r` state have not yet been moved from the legacy Bungee implementation
-into the Velocity authority. Those operations remain backend-local and must not
-be advertised as globally committed while the authority is unavailable.
-Offline private messages are unsupported; no offline queue is created. In
-network mode, `/tell` and `/reply` remain Paper-local because personal channels
-are deliberately excluded from the canonical channel catalog. The command
-reports this limitation instead of claiming cross-server delivery. Use a shared
-public channel for cross-server communication.
+Wire 13 routes accepted channel messages, external publishes, channel
+membership changes, and per-player private messages through the Velocity
+authority. Membership and channel join/policy state are persisted by Velocity
+before a successful result is returned, then synchronized to the Paper edges.
+Channel-specific moderator, ban, and mute policy is also authority-owned;
+Paper-side policy commands direct operators to the proxy authority rather than
+claiming a local change succeeded. Personal ignore and translation preferences
+are a separate UUID-keyed Velocity store with acknowledged Paper application.
+
+Online `/tell` and `/reply` work across Paper backends. Velocity resolves the
+currently online, visible player and routes by UUID; the sender receives
+success only after the target Paper confirms rendering. Offline private
+messages and offline queues are unsupported. Reply targets are session state
+and are cleared on logout or restart. Private messages are deliberately
+excluded from the `AcceptedMessage` stream observed by LunaBridge, preventing
+them from being relayed as public channel messages. Network operations fail
+closed when the authority or target backend is unavailable.
+
+These code paths have unit/protocol coverage, but their multi-process behavior
+still requires the disposable Velocity + two-Paper E2E gate described in
+`integration-tests/README.md`; do not infer that gate passed from unit tests.
