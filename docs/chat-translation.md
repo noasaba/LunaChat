@@ -171,7 +171,7 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   the change with player preferences and immediately pushes updated settings to
   online users across backends; saved offline users are updated as well. Locale
   and ignore preferences are preserved. Paper and Velocity must both use wire
-  12 for this operation.
+  13 for this operation.
 - No provider request is made when there are no recipients, all recipients
   share the source language, or all required translations are already cached or
   match the custom phrase file. Repeated recipient target locales share the
