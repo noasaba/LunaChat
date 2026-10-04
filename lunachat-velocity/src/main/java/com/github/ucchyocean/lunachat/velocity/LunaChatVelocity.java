@@ -31,7 +31,7 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 
-@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.32-SNAPSHOT",
+@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.35-SNAPSHOT",
         dependencies = {@Dependency(id = "svsync", optional = true)},
         description = "LunaChat network authority for Velocity 4.1")
 public final class LunaChatVelocity implements LunaChatApiProvider {

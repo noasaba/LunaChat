@@ -34,7 +34,9 @@ final class SqliteTranslationCache implements TranslationCache {
                         + "source_text TEXT NOT NULL, source_language TEXT NOT NULL, target_language TEXT NOT NULL, "
                         + "provider TEXT NOT NULL, model TEXT NOT NULL, prompt_version TEXT NOT NULL, "
                         + "translated_text TEXT NOT NULL, stored_at_ms INTEGER NOT NULL, "
+                        + "matching_successes INTEGER NOT NULL DEFAULT 1, "
                         + "PRIMARY KEY (" + COLUMNS + "))");
+                ensureMatchingSuccessesColumn(statement);
                 statement.execute("CREATE INDEX IF NOT EXISTS translation_cache_age "
                         + "ON translation_cache (stored_at_ms)");
             }
@@ -46,11 +48,11 @@ final class SqliteTranslationCache implements TranslationCache {
 
     @Override
     public synchronized Entry get(Key key) {
-        String sql = "SELECT translated_text, stored_at_ms FROM translation_cache WHERE " + predicates();
+        String sql = "SELECT translated_text, stored_at_ms, matching_successes FROM translation_cache WHERE " + predicates();
         try (PreparedStatement query = connection.prepareStatement(sql)) {
             bindKey(query, key);
             try (ResultSet result = query.executeQuery()) {
-                return result.next() ? new Entry(result.getString(1), result.getLong(2)) : null;
+                return result.next() ? new Entry(result.getString(1), result.getLong(2), result.getInt(3)) : null;
             }
         } catch (SQLException failure) {
             throw new IllegalStateException("Could not read translation cache", failure);
@@ -60,8 +62,10 @@ final class SqliteTranslationCache implements TranslationCache {
     @Override
     public synchronized void put(Key key, String translatedText, long storedAtMillis) {
         String sql = "INSERT INTO translation_cache (" + COLUMNS
-                + ", translated_text, stored_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                + ", translated_text, stored_at_ms, matching_successes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1) "
                 + "ON CONFLICT (" + COLUMNS + ") DO UPDATE SET "
+                + "matching_successes = CASE WHEN translation_cache.translated_text = excluded.translated_text "
+                + "THEN translation_cache.matching_successes + 1 ELSE 1 END, "
                 + "translated_text = excluded.translated_text, stored_at_ms = excluded.stored_at_ms";
         try (PreparedStatement insert = connection.prepareStatement(sql)) {
             bindKey(insert, key);
@@ -87,6 +91,22 @@ final class SqliteTranslationCache implements TranslationCache {
 
     private static String predicates() {
         return "source_text = ? AND source_language = ? AND target_language = ? AND provider = ? AND model = ? AND prompt_version = ?";
+    }
+
+    private static void ensureMatchingSuccessesColumn(Statement statement) throws SQLException {
+        boolean present = false;
+        try (ResultSet columns = statement.executeQuery("PRAGMA table_info(translation_cache)")) {
+            while (columns.next()) {
+                if ("matching_successes".equalsIgnoreCase(columns.getString("name"))) {
+                    present = true;
+                    break;
+                }
+            }
+        }
+        if (!present) {
+            // Existing results represent only one observation and must be reconfirmed.
+            statement.execute("ALTER TABLE translation_cache ADD COLUMN matching_successes INTEGER NOT NULL DEFAULT 1");
+        }
     }
 
     private static void bindKey(PreparedStatement statement, Key key) throws SQLException {

@@ -29,11 +29,15 @@ public class SqliteTranslationCacheTest {
         TranslationService.Config config = new TranslationService.Config(32, Duration.ofDays(1),
                 Duration.ofSeconds(2), 1, 4, 1, 0, 5, Duration.ofSeconds(1));
 
-        try (TranslationService service = new TranslationService(request1 ->
-                CompletableFuture.completedFuture("こんにちは"), config,
-                new SqliteTranslationCache(database, 32))) {
+        AtomicInteger initialCalls = new AtomicInteger();
+        try (TranslationService service = new TranslationService(request1 -> {
+            initialCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("こんにちは");
+        }, config, new SqliteTranslationCache(database, 32))) {
+            assertEquals("こんにちは", service.translate(request).join().text());
             assertEquals("こんにちは", service.translate(request).join().text());
         }
+        assertEquals(2, initialCalls.get());
 
         AtomicInteger calls = new AtomicInteger();
         try (TranslationService service = new TranslationService(request1 -> {
@@ -45,10 +49,14 @@ public class SqliteTranslationCacheTest {
 
             TranslationCache.Key key = new TranslationCache.Key("hello", "en", "ja", "test", "model", "v1");
             try (SqliteTranslationCache cache = new SqliteTranslationCache(database, 32)) {
-                cache.put(key, "古い訳", System.currentTimeMillis() - Duration.ofDays(2).toMillis());
+                long oldTimestamp = System.currentTimeMillis() - Duration.ofDays(2).toMillis();
+                cache.put(key, "古い訳", oldTimestamp);
+                cache.put(key, "古い訳", oldTimestamp);
             }
             assertEquals("新しい訳", service.translate(request).join().text());
-            assertEquals(1, calls.get());
+            assertEquals("新しい訳", service.translate(request).join().text());
+            assertEquals("新しい訳", service.translate(request).join().text());
+            assertEquals(2, calls.get());
         }
     }
 
@@ -65,8 +73,10 @@ public class SqliteTranslationCacheTest {
             return CompletableFuture.completedFuture("translated:" + request.text());
         }, config, new SqliteTranslationCache(database, 2))) {
             for (String text : java.util.List.of("first", "second", "third")) {
-                assertEquals("translated:" + text, service.translate(new TranslationRequest(text,
-                        LanguageTag.of("en"), LanguageTag.of("ja"), profile)).join().text());
+                TranslationRequest request = new TranslationRequest(text, LanguageTag.of("en"),
+                        LanguageTag.of("ja"), profile);
+                assertEquals("translated:" + text, service.translate(request).join().text());
+                assertEquals("translated:" + text, service.translate(request).join().text());
             }
         }
 
@@ -76,11 +86,14 @@ public class SqliteTranslationCacheTest {
         }, config, new SqliteTranslationCache(database, 2))) {
             assertEquals("translated:third", service.translate(new TranslationRequest("third",
                     LanguageTag.of("en"), LanguageTag.of("ja"), profile)).join().text());
-            assertEquals("retranslated:first", service.translate(new TranslationRequest("first",
-                    LanguageTag.of("en"), LanguageTag.of("ja"), profile)).join().text());
+            TranslationRequest first = new TranslationRequest("first", LanguageTag.of("en"),
+                    LanguageTag.of("ja"), profile);
+            assertEquals("retranslated:first", service.translate(first).join().text());
+            assertEquals("retranslated:first", service.translate(first).join().text());
+            assertEquals("retranslated:first", service.translate(first).join().text());
         }
-        assertEquals("permanent TTL reuses retained entries without an age limit, while the entry cap evicts old entries",
-                4, calls.get());
+        assertEquals("permanent TTL reuses confirmed entries without an age limit, while the entry cap evicts old entries",
+                8, calls.get());
     }
 
     @Test
@@ -99,6 +112,28 @@ public class SqliteTranslationCacheTest {
             assertNull(bounded.get(first));
             assertEquals("two", bounded.get(second).translatedText());
             assertEquals("three", bounded.get(third).translatedText());
+        }
+    }
+
+    @Test
+    public void upgradesExistingDatabaseEntriesAsSingleUnconfirmedObservations() throws Exception {
+        File database = new File(temporary.newFolder(), "legacy-translation-cache.db");
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database.getAbsolutePath());
+                var statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE translation_cache (source_text TEXT NOT NULL, source_language TEXT NOT NULL, "
+                    + "target_language TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, prompt_version TEXT NOT NULL, "
+                    + "translated_text TEXT NOT NULL, stored_at_ms INTEGER NOT NULL, PRIMARY KEY "
+                    + "(source_text, source_language, target_language, provider, model, prompt_version))");
+            statement.execute("INSERT INTO translation_cache VALUES ('hello', 'en', 'ja', 'test', 'model', 'v1', 'old', 1000)");
+        }
+        try (SqliteTranslationCache cache = new SqliteTranslationCache(database, 32)) {
+            TranslationCache.Entry old = cache.get(cacheKey("hello"));
+            assertEquals("old", old.translatedText());
+            assertEquals(1, old.matchingSuccesses());
+            cache.put(cacheKey("hello"), "new", 2000);
+            assertEquals(1, cache.get(cacheKey("hello")).matchingSuccesses());
+            cache.put(cacheKey("hello"), "new", 3000);
+            assertEquals(2, cache.get(cacheKey("hello")).matchingSuccesses());
         }
     }
 

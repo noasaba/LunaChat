@@ -28,9 +28,16 @@ translation:
   provider: openai-compatible
   cache:
     enabled: true
+    storage: sqlite # sqlite is local to each Paper; use mysql or mariadb to share a database
     maximum-size: 10000
     maximum-text-length: 128
     expire-after-days: 1 # -1 means no age or capacity eviction
+    mysql:
+      jdbc-url: jdbc:mariadb://db.example.net:3306/lunachat?sslMode=verify-full
+      username: lunachat
+      password-env: LUNACHAT_TRANSLATION_DB_PASSWORD
+      table-name: lunachat_translation_cache
+      pool-size: 8
   rate-limit:
     requests-per-minute: 30 # per Paper server; 0 disables the limit
   providers:
@@ -136,7 +143,22 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   `ko_kr`, `zh_cn`/`zh_sg`, and `zh_tw`/`zh_hk`. Unsupported locales show the
   original. Same-language recipients do not invoke a provider.
 - Successful translations are stored in `plugins/LunaChat/translation-cache.db`
-  (SQLite), so exact matching results are reused after Paper restarts. The key
+  (SQLite by default). Set `translation.cache.storage: mysql` or `mariadb` to
+  use one shared MySQL-compatible database from all Paper backends; the bundled
+  MariaDB Connector/J driver supports both MariaDB and MySQL, and its bounded
+  connection pool reuses connections. Keep the password in the environment
+  variable named by `translation.cache.mysql.password-env`, not in YAML or the
+  JDBC URL. Remote databases should use TLS (for example, `sslMode=verify-full`)
+  and a database user scoped to this cache table. LunaChat creates the table
+  and performs additive schema migration automatically. The configured DB user
+  needs `CREATE`, `ALTER`, `SELECT`, `INSERT`, `UPDATE`, and `DELETE` for the
+  configured table. SQLite remains local to each Paper server and is not a
+  cross-server cache. An exact normalized phrase is sent to the provider until the same
+  successful translation has been returned twice; only then is it reused after
+  Paper restarts. A different result resets confirmation to one, and provider
+  errors/timeouts are never cached or counted. Existing cache rows are treated
+  as one observation and revalidated once after upgrading. Matching is exact
+  after normalization; there is no fuzzy/similarity reuse. The key
   includes normalized content, source/target language, provider, model, and
   prompt version. NFC, surrounding whitespace, and line endings are normalized;
   letter case, punctuation, and internal spaces are preserved. By default,
@@ -212,12 +234,20 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   external provider translation to finish; rate-limited/provider-failed
   recipients receive the original message, and LunaBridge should not retry an
   accepted post to try to recover a translation.
+- Integration API `1.2.0` also exposes `SourceLanguageDetector.detect(text)`
+  for bridges and future chat adapters that need local, reusable source
+  language detection. It recognizes common English and Japanese text without
+  sending content to a translation provider; unsupported or ambiguous input
+  yields no source language and should be delivered unchanged. Language
+  detection is deliberately separate from translation and does not spend
+  provider tokens.
 - LunaBridge `0.3.0-beta.32` adds an optional
   `discord.channels.<channel-id>.source-language` mapping and passes it through
   `publishExternal(request, sourceLanguage)` on each attempt; the retry queue
   retains that value. Earlier Bridge builds using only the one-argument API do
   not provide source-language metadata, so Discord posts remain untranslated.
-  The overload is part of Integration API `1.1.0`. When Bridge runs with API
+  The overload is part of Integration API `1.1.0`; local source detection is
+  part of API `1.2.0`. When Bridge runs with API
   `1.0.0`, it falls back to the one-argument API and logs a warning; the post
   can still be accepted, but recipients see the original. The Bridge's
   `external publish request` log records the configured language before method

@@ -20,7 +20,10 @@ final class InMemoryTranslationCache implements TranslationCache {
     @Override
     public synchronized void put(Key key, String translatedText, long storedAtMillis) {
         if (maximumSize == 0) return;
-        entries.put(key, new Entry(translatedText, storedAtMillis));
+        Entry previous = entries.get(key);
+        int matchingSuccesses = previous != null && previous.translatedText().equals(translatedText)
+                ? previous.matchingSuccesses() + 1 : 1;
+        entries.put(key, new Entry(translatedText, storedAtMillis, matchingSuccesses));
         while (entries.size() > maximumSize) entries.remove(entries.keySet().iterator().next());
     }
 

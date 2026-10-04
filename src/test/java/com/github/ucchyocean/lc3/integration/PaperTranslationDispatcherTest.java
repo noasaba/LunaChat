@@ -160,6 +160,46 @@ public class PaperTranslationDispatcherTest {
     }
 
     @Test
+    public void parsesSharedMysqlTranslationCacheSettingsAndDefaultsSafely() throws Exception {
+        java.io.File configuredDirectory = temporary.newFolder("mysql-cache-config");
+        Files.writeString(configuredDirectory.toPath().resolve("config.yml"),
+                "translation:\n  cache:\n    storage: mariadb\n    mysql:\n"
+                        + "      jdbc-url: jdbc:mariadb://db.example:3306/lunachat?sslMode=verify-full\n"
+                        + "      username: chat_cache\n      password-env: CHAT_DB_PASSWORD\n"
+                        + "      table-name: custom_translation_cache\n      pool-size: 12\nngword: []\n");
+        LunaChatConfig configured = new LunaChatConfig(configuredDirectory, null);
+        assertEquals("mariadb", configured.getTranslationCacheStorage());
+        assertEquals("jdbc:mariadb://db.example:3306/lunachat?sslMode=verify-full",
+                configured.getTranslationCacheMysqlJdbcUrl());
+        assertEquals("chat_cache", configured.getTranslationCacheMysqlUsername());
+        assertEquals("CHAT_DB_PASSWORD", configured.getTranslationCacheMysqlPasswordEnv());
+        assertEquals("custom_translation_cache", configured.getTranslationCacheMysqlTableName());
+        assertEquals(12, configured.getTranslationCacheMysqlPoolSize());
+        IllegalArgumentException missingPassword = assertThrows(IllegalArgumentException.class,
+                () -> PaperTranslationDispatcher.createTranslationCache(configured,
+                        configuredDirectory, new PaperTranslationDispatcher.TranslationCacheCapacities(10, 10),
+                        name -> null));
+        assertTrue(missingPassword.getMessage().contains("CHAT_DB_PASSWORD"));
+
+        java.io.File defaultDirectory = temporary.newFolder("default-cache-config");
+        Files.writeString(defaultDirectory.toPath().resolve("config.yml"), "translation:\n  cache: {}\nngword: []\n");
+        LunaChatConfig defaults = new LunaChatConfig(defaultDirectory, null);
+        assertEquals("sqlite", defaults.getTranslationCacheStorage());
+        assertEquals("LUNACHAT_TRANSLATION_DB_PASSWORD", defaults.getTranslationCacheMysqlPasswordEnv());
+        assertEquals(8, defaults.getTranslationCacheMysqlPoolSize());
+    }
+
+    @Test
+    public void mysqlCacheRejectsUnsafeConfigurationBeforeConnecting() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> new MySqlTranslationCache(
+                "jdbc:mysql://db.example/lunachat", "user", "password", "cache_table", 100, 4));
+        assertThrows(IllegalArgumentException.class, () -> new MySqlTranslationCache(
+                "jdbc:mariadb://db.example/lunachat", "user", "password", "cache-table; DROP TABLE x", 100, 4));
+        assertThrows(IllegalArgumentException.class, () -> new MySqlTranslationCache(
+                "jdbc:mariadb://db.example/lunachat?password=leaked", "user", "password", "cache_table", 100, 4));
+    }
+
+    @Test
     public void permanentCacheRetentionDisablesCapacityEviction() throws Exception {
         java.io.File permanentDirectory = temporary.newFolder("permanent-cache");
         Files.writeString(permanentDirectory.toPath().resolve("config.yml"),

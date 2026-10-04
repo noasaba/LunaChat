@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Bounded, provider-neutral asynchronous translation with fail-open results. */
 public final class TranslationService implements AutoCloseable {
+    private static final int REQUIRED_CACHE_CONFIRMATIONS = 2;
+
     public record Config(int cacheMaximumSize, int cacheMaximumTextLength, Duration cacheTtl, Duration timeout,
             int executorThreads, int queueCapacity, int maximumConcurrentRequests,
             int requestsPerMinute, int circuitFailureThreshold, Duration circuitOpenDuration) {
@@ -147,10 +149,13 @@ public final class TranslationService implements AutoCloseable {
         if (cached != null) {
             long ttlMillis = config.cacheTtl().toMillis();
             if (ttlMillis == 0 || System.currentTimeMillis() - cached.storedAtMillis() < ttlMillis) {
-                finish(key, flight, new Outcome(cached.translatedText(), TranslationResult.Status.TRANSLATED));
-                return;
+                if (cached.matchingSuccesses() >= REQUIRED_CACHE_CONFIRMATIONS) {
+                    finish(key, flight, new Outcome(cached.translatedText(), TranslationResult.Status.TRANSLATED));
+                    return;
+                }
+            } else {
+                try { cache.remove(cacheKey); } catch (RuntimeException ignored) {}
             }
-            try { cache.remove(cacheKey); } catch (RuntimeException ignored) {}
         }
         if (!concurrency.tryAcquire()) {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_OVERLOADED));

@@ -14,6 +14,9 @@ class VelocityPluginMetadataTest {
             assertTrue(version.find());
             assertNotNull(System.getProperty("expected.plugin.version"));
             assertEquals(System.getProperty("expected.plugin.version"), version.group(1));
+            var annotation = LunaChatVelocity.class.getAnnotation(com.velocitypowered.api.plugin.Plugin.class);
+            assertNotNull(annotation);
+            assertEquals(System.getProperty("expected.plugin.version"), annotation.version());
         }
     }
 }

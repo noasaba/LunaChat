@@ -4,8 +4,8 @@ The independently managed versions are:
 
 | Surface | Current | Rule |
 | --- | --- | --- |
-| Product/plugins | `4.0.32-SNAPSHOT` | SemVer; Paper/Velocity released together |
-| Public Integration API | `1.1.0` | SemVer and binary compatibility within a major |
+| Product/plugins | `4.0.35-SNAPSHOT` | SemVer; Paper/Velocity released together |
+| Public Integration API | `1.2.0` | SemVer and binary compatibility within a major |
 | LCN wire | `13` | exact match; mixed incompatible versions fail closed |
 | Velocity network config | `2` | sequential, line-preserving migration; reject future version |
 | Velocity channel data | `2` | machine-managed state migration; reject future schema |
@@ -19,10 +19,23 @@ against the latest release (japicmp or equivalent) and run
 changing a public method/type requires a new API major. Additive enum values
 must be treated as a compatibility-sensitive change and documented.
 
+API `1.2.0` adds `SourceLanguageDetector.detect(String)`, a deterministic,
+local-only best-effort recognizer for common English and Japanese chat. It
+returns an empty result for unsupported or ambiguous text and makes no provider
+or network request. Integrations may reuse it before publishing a message with
+source-language metadata; callers must preserve the original text when no
+language is detected.
+
 Plugin metadata and Paper artifact version come from Maven filtering. Do not
 hand-edit a second Paper version. LCN1's magic (`LCN1`) and wire number are not
 shared with LunaBridge. A wire break increments the number and documents an
 upgrade order; silent downgrade is prohibited.
+
+The Paper SQLite translation cache stores only successful provider responses.
+Each exact source/language/provider/model/prompt key must produce the same
+successful translation twice before it is reused. Existing cache rows migrate
+as one observation and are revalidated on their next use; provider failures do
+not alter confirmation counts.
 
 Legacy LunaChat public packages and existing Google IME/external APIs are
 retained. Migration to the Integration API is opt-in and additive.

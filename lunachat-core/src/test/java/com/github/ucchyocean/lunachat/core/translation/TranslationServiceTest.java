@@ -32,7 +32,7 @@ class TranslationServiceTest {
     }
 
     @Test
-    void normalizesProviderInputAndCachesCompletedTranslations() {
+    void normalizesProviderInputAndRequiresTwoMatchingResponsesBeforeCaching() {
         AtomicInteger calls = new AtomicInteger();
         try (TranslationService service = new TranslationService(request -> {
             calls.incrementAndGet();
@@ -41,10 +41,48 @@ class TranslationServiceTest {
         }, config())) {
             TranslationResult first = service.translate(request("  cafe\u0301\r\nchat  ", EN, JA)).join();
             TranslationResult second = service.translate(request("café\nchat", EN, JA)).join();
+            TranslationResult third = service.translate(request("café\nchat", EN, JA)).join();
+            TranslationResult cached = service.translate(request("café\nchat", EN, JA)).join();
             assertEquals("訳文", first.text());
             assertEquals(TranslationResult.Status.TRANSLATED, first.status());
             assertEquals(first, second);
-            assertEquals(1, calls.get());
+            assertEquals(second, third);
+            assertEquals(third, cached);
+            assertEquals(2, calls.get(), "two identical provider results confirm the cache for later requests");
+        }
+    }
+
+    @Test
+    void mismatchedTranslationResetsConfirmationAndOnlyTheRepeatedResultIsCached() {
+        AtomicInteger calls = new AtomicInteger();
+        try (TranslationService service = new TranslationService(request -> switch (calls.incrementAndGet()) {
+            case 1 -> CompletableFuture.completedFuture("ご飯");
+            case 2, 3 -> CompletableFuture.completedFuture("こんにちは");
+            default -> CompletableFuture.completedFuture("unexpected provider call");
+        }, config())) {
+            assertEquals("ご飯", service.translate(request("hi", EN, JA)).join().text());
+            assertEquals("こんにちは", service.translate(request("hi", EN, JA)).join().text());
+            assertEquals("こんにちは", service.translate(request("hi", EN, JA)).join().text());
+            assertEquals("こんにちは", service.translate(request("hi", EN, JA)).join().text());
+            assertEquals(3, calls.get(), "two consecutive matching successes confirm the exact phrase cache");
+        }
+    }
+
+    @Test
+    void providerFailuresAreNotCachedOrCountedAsSuccessfulObservations() {
+        AtomicInteger calls = new AtomicInteger();
+        try (TranslationService service = new TranslationService(request -> {
+            if (calls.incrementAndGet() == 1) {
+                return CompletableFuture.failedFuture(new IllegalStateException("offline"));
+            }
+            return CompletableFuture.completedFuture("こんにちは");
+        }, config())) {
+            assertEquals(TranslationResult.Status.FALLBACK_PROVIDER_ERROR,
+                    service.translate(request("hello", EN, JA)).join().status());
+            assertEquals("こんにちは", service.translate(request("hello", EN, JA)).join().text());
+            assertEquals("こんにちは", service.translate(request("hello", EN, JA)).join().text());
+            assertEquals("こんにちは", service.translate(request("hello", EN, JA)).join().text());
+            assertEquals(3, calls.get(), "a failure is not cached; two later successes are required");
         }
     }
 
@@ -108,9 +146,9 @@ class TranslationServiceTest {
             assertEquals("translated", service.translate(request("ttl", EN, JA)).join().text());
             Thread.sleep(300);
             assertEquals("translated", service.translate(request("ttl", EN, JA)).join().text());
-            Thread.sleep(300);
+            Thread.sleep(600);
             assertEquals("translated", service.translate(request("ttl", EN, JA)).join().text());
-            assertEquals(2, calls.get(), "cache age starts when the translation is stored, not when accessed");
+            assertEquals(3, calls.get(), "cache age starts when the translation is confirmed, not when accessed");
         }
     }
 

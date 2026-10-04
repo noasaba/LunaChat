@@ -218,13 +218,19 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             LunaChatBukkit plugin = pluginInstance();
             if (config.isTranslationCacheEnabled() && plugin != null) {
                 try {
-                    TranslationCache cache = new SqliteTranslationCache(
-                            new File(plugin.getDataFolder(), "translation-cache.db"),
-                            cacheCapacities.persistentMaximumSize());
+                    TranslationCache cache = createTranslationCache(config, plugin.getDataFolder(),
+                            cacheCapacities, environmentLookup);
+                    logger.info("LunaChat persistent translation cache initialized (backend="
+                            + config.getTranslationCacheStorage() + ").");
                     service = new TranslationService(provider, serviceConfig,
                             new LoggingTranslationCache(cache, logger));
                 } catch (java.sql.SQLException databaseUnavailable) {
-                    logger.warning("LunaChat translation database cache is unavailable; using memory cache for this session.");
+                    logger.warning("LunaChat persistent translation cache is unavailable or misconfigured; "
+                            + "using memory cache for this session.");
+                    service = new TranslationService(provider, serviceConfig);
+                } catch (IllegalArgumentException invalidCacheConfiguration) {
+                    logger.warning("LunaChat persistent translation cache configuration is invalid ("
+                            + invalidCacheConfiguration.getMessage() + "); using memory cache for this session.");
                     service = new TranslationService(provider, serviceConfig);
                 }
             } else {
@@ -382,6 +388,31 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
         int maximumSize = config.getTranslationCacheMaximumSize();
         return new TranslationCacheCapacities(maximumSize, maximumSize);
+    }
+
+    static TranslationCache createTranslationCache(LunaChatConfig config, File dataFolder,
+            TranslationCacheCapacities capacities, Function<String, String> environmentLookup) throws java.sql.SQLException {
+        String storage = config.getTranslationCacheStorage();
+        if ("sqlite".equals(storage)) {
+            return new SqliteTranslationCache(new File(dataFolder, "translation-cache.db"),
+                    capacities.persistentMaximumSize());
+        }
+        if ("mysql".equals(storage) || "mariadb".equals(storage)) {
+            String passwordEnvironment = config.getTranslationCacheMysqlPasswordEnv();
+            String password = passwordEnvironment == null || passwordEnvironment.isBlank()
+                    ? "" : environmentLookup.apply(passwordEnvironment.strip());
+            if (password == null || password.isEmpty()) {
+                String environmentName = passwordEnvironment == null || passwordEnvironment.isBlank()
+                        ? "<unset>" : passwordEnvironment.strip();
+                throw new IllegalArgumentException("database password environment variable is empty: "
+                        + environmentName);
+            }
+            return new MySqlTranslationCache(config.getTranslationCacheMysqlJdbcUrl(),
+                    config.getTranslationCacheMysqlUsername(), password,
+                    config.getTranslationCacheMysqlTableName(), capacities.persistentMaximumSize(),
+                    config.getTranslationCacheMysqlPoolSize());
+        }
+        throw new IllegalArgumentException("translation.cache.storage must be sqlite, mysql, or mariadb");
     }
 
     private static PaperTranslationDispatcher unavailable(Logger logger, String provider, String reason,

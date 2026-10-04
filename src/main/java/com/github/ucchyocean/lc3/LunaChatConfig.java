@@ -92,9 +92,15 @@ public class LunaChatConfig {
     private int translationQueueCapacity;
     private int translationMaximumConcurrentRequests;
     private boolean translationCacheEnabled;
+    private String translationCacheStorage;
     private int translationCacheMaximumSize;
     private int translationCacheMaximumTextLength;
     private long translationCacheExpireMillis;
+    private String translationCacheMysqlJdbcUrl;
+    private String translationCacheMysqlUsername;
+    private String translationCacheMysqlPasswordEnv;
+    private String translationCacheMysqlTableName;
+    private int translationCacheMysqlPoolSize;
     private int translationRequestsPerMinute;
     private String translationDeepLKeyEnv;
     private String translationGoogleKeyEnv;
@@ -293,6 +299,16 @@ public class LunaChatConfig {
         translationMaximumConcurrentRequests = bounded(
                 config.getInt("translation.executor.maximum-concurrent-requests", 4), 1, 64);
         translationCacheEnabled = config.getBoolean("translation.cache.enabled", true);
+        translationCacheStorage = config.getString("translation.cache.storage", "sqlite").trim().toLowerCase();
+        translationCacheMysqlJdbcUrl = config.getString("translation.cache.mysql.jdbc-url",
+                "jdbc:mariadb://127.0.0.1:3306/lunachat").trim();
+        translationCacheMysqlUsername = config.getString("translation.cache.mysql.username", "lunachat").trim();
+        translationCacheMysqlPasswordEnv = config.getString(
+                "translation.cache.mysql.password-env", "LUNACHAT_TRANSLATION_DB_PASSWORD").trim();
+        translationCacheMysqlTableName = config.getString(
+                "translation.cache.mysql.table-name", "lunachat_translation_cache").trim();
+        translationCacheMysqlPoolSize = bounded(
+                config.getInt("translation.cache.mysql.pool-size", 8), 1, 64);
         translationCacheMaximumSize = bounded(config.getInt("translation.cache.maximum-size", 10000), 1, 1000000);
         translationCacheMaximumTextLength = bounded(
                 config.getInt("translation.cache.maximum-text-length", 128), 1, 4096);
@@ -583,9 +599,15 @@ public class LunaChatConfig {
     public int getTranslationQueueCapacity() { return translationQueueCapacity; }
     public int getTranslationMaximumConcurrentRequests() { return translationMaximumConcurrentRequests; }
     public boolean isTranslationCacheEnabled() { return translationCacheEnabled; }
+    public String getTranslationCacheStorage() { return translationCacheStorage; }
     public int getTranslationCacheMaximumSize() { return translationCacheMaximumSize; }
     public int getTranslationCacheMaximumTextLength() { return translationCacheMaximumTextLength; }
     public long getTranslationCacheExpireMillis() { return translationCacheExpireMillis; }
+    public String getTranslationCacheMysqlJdbcUrl() { return translationCacheMysqlJdbcUrl; }
+    public String getTranslationCacheMysqlUsername() { return translationCacheMysqlUsername; }
+    public String getTranslationCacheMysqlPasswordEnv() { return translationCacheMysqlPasswordEnv; }
+    public String getTranslationCacheMysqlTableName() { return translationCacheMysqlTableName; }
+    public int getTranslationCacheMysqlPoolSize() { return translationCacheMysqlPoolSize; }
     public int getTranslationRequestsPerMinute() { return translationRequestsPerMinute; }
     public String getTranslationDeepLKeyEnv() { return translationDeepLKeyEnv; }
     public String getTranslationGoogleKeyEnv() { return translationGoogleKeyEnv; }

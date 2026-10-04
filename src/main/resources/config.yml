@@ -151,9 +151,16 @@ translation:
     maximum-concurrent-requests: 4
   cache:
     enabled: true
+    storage: sqlite # sqlite (local to this Paper), mysql, or mariadb (shared across Papers)
     maximum-size: 10000
     maximum-text-length: 128 # longer messages are translated but not cached
     expire-after-days: 1 # -1 disables age and capacity eviction; otherwise age starts at successful translation
+    mysql:
+      jdbc-url: jdbc:mariadb://127.0.0.1:3306/lunachat
+      username: lunachat
+      password-env: LUNACHAT_TRANSLATION_DB_PASSWORD
+      table-name: lunachat_translation_cache
+      pool-size: 8
   rate-limit:
     requests-per-minute: 30 # per Paper server; 0 disables the limit
   providers:

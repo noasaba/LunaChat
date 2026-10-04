@@ -152,9 +152,16 @@ translation:
     maximum-concurrent-requests: 4
   cache:
     enabled: true
+    storage: sqlite # sqlite (Paperごと), mysql / mariadb (全Paperで共有)
     maximum-size: 10000
     maximum-text-length: 128 # 長文も翻訳されますがキャッシュには保存されません
     expire-after-days: 1 # -1は保存期限と件数上限を無効化します
+    mysql:
+      jdbc-url: jdbc:mariadb://127.0.0.1:3306/lunachat
+      username: lunachat
+      password-env: LUNACHAT_TRANSLATION_DB_PASSWORD
+      table-name: lunachat_translation_cache
+      pool-size: 8
   providers:
     deepl:
       api-key-env: DEEPL_AUTH_KEY

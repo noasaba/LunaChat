@@ -74,6 +74,20 @@ api.messages().publishExternal(request).thenAccept(result -> {
 });
 ```
 
+Integrations that have no authoritative locale can reuse the API's local,
+best-effort detector before publishing. It currently recognizes common English
+and Japanese chat and returns empty for unsupported or ambiguous text; it does
+not call Gemini or another provider:
+
+```java
+String sourceLanguage = SourceLanguageDetector.detect(content).orElse("");
+api.messages().publishExternal(request, sourceLanguage);
+```
+
+An empty result preserves the existing untranslated behavior. Players' future
+Minecraft-side message flows can call this same function rather than
+reimplementing language detection in each adapter.
+
 Close every `Subscription` during consumer disable. Never wait synchronously on
 the returned stage from a Paper main thread or Velocity event thread.
 
