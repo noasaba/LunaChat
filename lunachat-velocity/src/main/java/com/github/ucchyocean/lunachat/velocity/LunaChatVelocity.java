@@ -33,7 +33,8 @@ import java.util.Map;
 
 @Plugin(id = "lunachat", name = "LunaChat", version = "4.0.37-SNAPSHOT",
         dependencies = {@Dependency(id = "svsync", optional = true)},
-        description = "LunaChat network authority for Velocity 4.1")
+        description = "LunaChat network authority for Velocity 4.1",
+        url = "https://github.com/noasaba/LunaChat", authors = {"NoaSaba / NanoSize"})
 public final class LunaChatVelocity implements LunaChatApiProvider {
     public static final MinecraftChannelIdentifier CHANNEL = MinecraftChannelIdentifier.create(
             "lunachat", "network_v" + NetworkProtocol.VERSION);

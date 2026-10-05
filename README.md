@@ -31,3 +31,9 @@ http://sourceforge.jp/magazine/07/09/05/017211<br />
 各JARにも `LICENSE` と `NOTICE` を同梱しています。
 
 設計、導入、upgrade 手順は [Integration API design](docs/integration-api.md) を参照してください。
+
+追加開発・メンテナンス
+----------------------
+
+**[NoaSaba / NanoSize](https://github.com/noasaba)** — LunaChat fork の追加開発と保守を担当しています。
+オリジナル作者はPaperプラグインの作者情報に引き続き記載しています。

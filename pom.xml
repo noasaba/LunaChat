@@ -11,6 +11,18 @@
   <description>LunaChat Paper and Velocity integration platform</description>
   <url>https://github.com/noasaba/LunaChat</url>
 
+  <developers>
+    <developer>
+      <id>noasaba</id>
+      <name>NoaSaba / NanoSize</name>
+      <url>https://github.com/noasaba</url>
+      <roles>
+        <role>Additional developer</role>
+        <role>Maintainer</role>
+      </roles>
+    </developer>
+  </developers>
+
   <licenses>
     <license>
       <name>GNU Lesser General Public License version 3</name>

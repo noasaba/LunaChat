@@ -3,7 +3,7 @@ name: LunaChat
 main: com.github.ucchyocean.lc3.LunaChatBukkit
 version: ${project.version}
 api-version: '26.2'
-authors: [ucchy, YukiLeafX, LazyGon, tomo1560]
+authors: [ucchy, YukiLeafX, LazyGon, tomo1560, "NoaSaba / NanoSize"]
 description: ${project.description}
 softdepend: [Vault, dynmap, Multiverse-Core, mcMMO, DiscordSRV]
 
