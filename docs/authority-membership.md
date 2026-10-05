@@ -11,11 +11,11 @@ ready`, create the canonical channel and settings before bringing Paper edges
 online:
 
 ```text
-/lcauthority create global true
-/lcauthority global global
-/lcauthority default global
-/lcauthority force global
-/lcauthority list
+/lcv create global true
+/lcv global global
+/lcv default global
+/lcv force global
+/lcv list
 ```
 
 `create <name> [acceptsExternalMessages]`, `list`, `status`, `delete <name>`,
@@ -37,15 +37,23 @@ invalid/duplicate request leaves every Paper unchanged. The optional Paper
 description argument is not authority state and is therefore not persisted in
 network mode.
 
-Velocity administration uses `/lcauthority` (alias `/lca`), not `/lunachat`;
-this keeps the proxy command from shadowing Paper's player-facing `/lunachat`
-commands such as `ignore`, `locale`, and `create`. `/lcauthority` subcommands
+Velocity administration uses `/lcv` (compatibility aliases `/lcauthority` and
+`/lca`), not `/lunachat`; this keeps the proxy command from shadowing Paper's
+player-facing `/lunachat` commands such as `ignore`, `locale`, and `create`.
+`/lcv` subcommands
 require Velocity permission `lunachat.admin`; the Velocity console is always
 allowed. Under systemd, grant that permission through LuckPerms (or another
 Velocity permission provider), for example
 `lp user <player> permission set lunachat.admin true`, then run
-`/lcauthority status` in-game. Do not depend on systemd standard input for
+`/lcv status` in-game. Do not depend on systemd standard input for
 administration.
+
+`/lcv reload` reloads translation provider, API-key, limit, executor and cache
+settings from `translation.properties`, plus `translation-phrases.properties`.
+Changes to `network.properties` transport settings are detected but are not
+applied live; restart Velocity and every Paper backend together to preserve
+authenticated sessions and queue consistency. Invalid replacements keep the
+active settings.
 
 Paper network edges ignore their local `globalChannel` and `forceJoinChannels`.
 They wait for the authenticated catalog STATE, then apply Velocity defaults to

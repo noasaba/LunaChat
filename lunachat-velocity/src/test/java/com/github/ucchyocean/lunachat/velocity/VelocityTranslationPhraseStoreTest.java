@@ -25,6 +25,11 @@ class VelocityTranslationPhraseStoreTest {
         var restarted = new VelocityTranslationPhraseStore(directory, logger);
         assertEquals(1, restarted.list(0).total());
         assertEquals("こんにちは", restarted.find("hello", LanguageTag.of("en"), LanguageTag.of("ja")));
+        assertEquals("OK", store.add(TranslationPhraseCodec.Request.add(
+                new com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook.Entry(
+                        LanguageTag.of("en"), "good morning", LanguageTag.of("ja"), "おはよう"))).status());
+        assertEquals(2, restarted.reload());
+        assertEquals("おはよう", restarted.find("good morning", LanguageTag.of("en"), LanguageTag.of("ja")));
         assertEquals("OK", restarted.remove(TranslationPhraseCodec.Request.remove(
                 LanguageTag.of("en"), LanguageTag.of("ja"), "hello")).status());
         assertNull(restarted.find("hello", LanguageTag.of("en"), LanguageTag.of("ja")));

@@ -304,6 +304,11 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     }
 
     boolean enabled() { return config.enabled(); }
+    boolean canActivateAfterReload() {
+        return !status.startsWith("config unavailable")
+                && !status.startsWith("invalid config")
+                && (!config.enabled() || service != null);
+    }
     int maximumMessageLength() { return config.maximumMessageLength(); }
     LanguageTag resolveAllowedLanguage(LanguageTag language) {
         if (language == null) return null;
@@ -345,7 +350,7 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                 .sumThenReset();
         logger.warn("LunaChat Velocity translation fallback: provider={}, model={}, status={}, "
                         + "occurrencesSinceLastWarning={}. Original text was retained; check API key validity, "
-                        + "model access, quota, network, and /lcauthority status. Message content and credentials "
+                        + "model access, quota, network, and /lcv status. Message content and credentials "
                         + "are not logged.", config.provider(), profile == null ? "unknown" : profile.model(),
                 outcome, suppressed + 1L);
     }

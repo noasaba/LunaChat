@@ -21,9 +21,18 @@ use their existing translation configuration.
    `providers.gemini.api-key=YOUR_GEMINI_API_KEY`. Restrict file permissions and
    never commit or share this file. Existing `key-env` entries remain supported
    as a compatibility fallback when the corresponding `api-key` is blank.
-5. Restart Velocity and check `/lcauthority status`. It reports translation
-   readiness and backend synchronization without printing credentials. Paper's
-   `/lc admin translate status` directs network administrators to that status.
+5. Check `/lcv status`. A Velocity administrator with `lunachat.admin` can
+   reload live Velocity LunaChat settings in-game with `/lcv reload`. This
+   reloads `translation.properties` (provider/model, API key, limits, cache/DB,
+   and executor settings) and re-reads `translation-phrases.properties`; command
+   output never prints credentials or phrase data. Invalid or unusable settings
+   are rejected while the working runtime is kept. The command also validates
+   `network.properties`. If its passphrase or fixed transport capacities have
+   changed, reload is refused and a coordinated Velocity + all-Paper restart is
+   required so authenticated sessions and bounded queues are rebuilt together.
+   Channel catalog and membership files are durable authority state, not
+   reloadable operator config. `/lcauthority` and `/lca` remain aliases. Paper's
+   `/lc admin translate status` directs network administrators to Velocity.
 
 Map the existing Paper YAML settings into the Velocity properties file as follows:
 
@@ -101,7 +110,7 @@ generation access. Existing operator-selected models are never overwritten.
 - On a cache database read/write failure, Velocity stops making subsequent paid
   provider requests and returns the original chat text. The request whose provider
   call already succeeded may still be shown translated, but the service reports
-  the cache as unavailable in `/lcauthority status`; restart after repairing DB
+  the cache as unavailable in `/lcv status`; use `/lcv reload` after repairing DB
   access to clear the fail-closed state.
 - Provider concurrency, queue length, request timeout, allowed targets, and the
   network-wide requests-per-minute bucket are bounded by the Velocity config.
@@ -114,7 +123,7 @@ generation access. Existing operator-selected models are never overwritten.
 ## First verification
 
 Use two test backends and test accounts with `allowed-languages=en,ja`. Check
-`/lcauthority status`, then send one short Japanese and one English message. Confirm
+`/lcv status`, then send one short Japanese and one English message. Confirm
 one display per recipient, no translation request for same-language recipients,
 and matching output after a repeat. Stop the DB temporarily and confirm original
 text is delivered and provider calls do not continue. For LunaBridge, enable the

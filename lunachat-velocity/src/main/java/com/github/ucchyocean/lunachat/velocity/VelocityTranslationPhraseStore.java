@@ -56,6 +56,13 @@ final class VelocityTranslationPhraseStore {
         return new TranslationPhraseCodec.State("OK", all.size(), all.subList(offset, end));
     }
 
+    synchronized int reload() throws IOException {
+        Map<Key, TranslationPhraseBook.Entry> reloaded = readEntries();
+        entries.clear();
+        entries.putAll(reloaded);
+        return entries.size();
+    }
+
     synchronized TranslationPhraseCodec.State add(TranslationPhraseCodec.Request request) throws IOException {
         TranslationPhraseBook.Entry entry = new TranslationPhraseBook.Entry(LanguageTag.of(request.source()),
                 request.text(), LanguageTag.of(request.target()), request.translation());
@@ -83,10 +90,15 @@ final class VelocityTranslationPhraseStore {
     }
 
     private void load() throws IOException {
-        if (!Files.exists(file)) return;
+        entries.putAll(readEntries());
+    }
+
+    private Map<Key, TranslationPhraseBook.Entry> readEntries() throws IOException {
+        if (!Files.exists(file)) return Map.of();
         if (Files.size(file) > 8 * 1024 * 1024) throw new IOException("translation phrase file exceeds 8 MiB");
         Properties properties = new Properties();
         try (var reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { properties.load(reader); }
+        Map<Key, TranslationPhraseBook.Entry> loaded = new LinkedHashMap<>();
         int invalid = 0;
         for (String property : properties.stringPropertyNames()) {
             if (!property.startsWith("phrase.")) continue;
@@ -94,15 +106,16 @@ final class VelocityTranslationPhraseStore {
                 byte[] record = Base64.getUrlDecoder().decode(properties.getProperty(property));
                 TranslationPhraseBook.Entry entry = decode(record);
                 if (!property.equals(keyName(entry))) throw new IllegalArgumentException("phrase key mismatch");
-                if (entries.size() >= TranslationPhraseCodec.MAX_ENTRIES) {
+                if (loaded.size() >= TranslationPhraseCodec.MAX_ENTRIES) {
                     throw new IllegalArgumentException("too many translation phrases");
                 }
-                if (entries.put(key(entry), entry) != null) throw new IllegalArgumentException("duplicate phrase");
+                if (loaded.put(key(entry), entry) != null) throw new IllegalArgumentException("duplicate phrase");
             } catch (IllegalArgumentException | IOException malformed) {
                 invalid++;
             }
         }
         if (invalid > 0) logger.warn("Ignored {} invalid Velocity translation phrase record(s)", invalid);
+        return loaded;
     }
 
     private void save() throws IOException {

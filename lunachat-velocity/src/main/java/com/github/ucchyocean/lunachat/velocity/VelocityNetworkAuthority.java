@@ -41,6 +41,8 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 /** Velocity network authority and authenticated routing state machine. */
 final class VelocityNetworkAuthority implements AutoCloseable {
@@ -139,8 +141,9 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final AtomicLong sequence = new AtomicLong();
     private final int pendingCapacity;
     private final int receiptCapacity;
+    private final byte[] networkSecretFingerprint;
     private final IntegrationRuntime runtime;
-    private final VelocityTranslationRuntime translationRuntime;
+    private volatile VelocityTranslationRuntime translationRuntime;
     private final VelocityTranslationPhraseStore translationPhraseStore;
     private record TranslationRequestKey(String node, UUID session, UUID request) {}
     private final java.util.Set<TranslationRequestKey> pendingTranslationRequests = ConcurrentHashMap.newKeySet();
@@ -170,6 +173,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         this.playerPreferenceStore = new AuthorityPlayerPreferencesStore(store.directory());
         this.pendingCapacity = pendingCapacity;
         this.receiptCapacity = receiptCapacity;
+        this.networkSecretFingerprint = fingerprint(secret);
         this.translationRuntime = Objects.requireNonNull(translationRuntime);
         this.translationPhraseStore = new VelocityTranslationPhraseStore(store.directory(), logger);
         directory.replace(store.snapshot());
@@ -264,11 +268,64 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 .map(server -> server.getServerInfo().getName()).sorted().toList();
         List<String> synchronizedNodes = registeredNodes.stream().filter(this::isCatalogSynchronized).toList();
         List<String> unsynchronizedNodes = registeredNodes.stream().filter(node -> !isCatalogSynchronized(node)).toList();
+        VelocityTranslationRuntime translation = translationRuntime;
         return "LunaChat authority READY: channels=" + store.snapshot().size() + ", connectedBackends="
                 + sessions.size() + ", synchronizedBackends=" + synchronizedNodes.size() + ", synchronizedNodes="
                 + synchronizedNodes + ", unsynchronizedNodes=" + unsynchronizedNodes + ", revision="
-                + memberships.snapshot().revision() + ", translation=" + translationRuntime.status()
+                + memberships.snapshot().revision() + ", translation=" + translation.status()
                 + ", translationPhrases=" + translationPhraseStore.list(0).total();
+    }
+
+    synchronized String reloadConfiguration() {
+        byte[] candidateSecret = null;
+        int candidatePending;
+        int candidateReceipts;
+        try {
+            java.util.Properties networkConfig = new VelocityNetworkConfig(store.directory()).load();
+            candidateSecret = LunaChatVelocity.resolveSecret(networkConfig);
+            candidatePending = VelocityNetworkConfig.bounded(networkConfig, "maxPending", 256);
+            candidateReceipts = VelocityNetworkConfig.bounded(networkConfig, "receiptCapacity", 4096);
+        } catch (Exception invalidNetworkConfig) {
+            if (candidateSecret != null) java.util.Arrays.fill(candidateSecret, (byte) 0);
+            return "LunaChat config reload rejected; current config kept (network.properties is invalid)";
+        }
+        try {
+            if (!MessageDigest.isEqual(networkSecretFingerprint, fingerprint(candidateSecret))
+                    || candidatePending != pendingCapacity || candidateReceipts != receiptCapacity) {
+                return "LunaChat config reload not applied: network.properties transport settings changed; "
+                        + "restart Velocity and every Paper backend together. Other settings were left unchanged.";
+            }
+        } finally {
+            java.util.Arrays.fill(candidateSecret, (byte) 0);
+        }
+
+        VelocityTranslationRuntime replacement = VelocityTranslationRuntime.load(store.directory(), logger);
+        if (!replacement.canActivateAfterReload()) {
+            String rejectedStatus = replacement.status();
+            replacement.close();
+            return "LunaChat translation config reload rejected; current config kept ("
+                    + rejectedStatus + ")";
+        }
+        final int reloadedPhrases;
+        try {
+            reloadedPhrases = translationPhraseStore.reload();
+        } catch (IOException failure) {
+            replacement.close();
+            return "LunaChat config reload rejected; current config kept (translation phrase file could not be read)";
+        }
+        VelocityTranslationRuntime previous = translationRuntime;
+        translationRuntime = replacement;
+        if (previous != null) previous.close();
+        return "LunaChat live config reloaded: " + replacement.status()
+                + ", translationPhrases=" + reloadedPhrases;
+    }
+
+    private static byte[] fingerprint(byte[] secret) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(secret);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
     }
     private void refreshAuthority() throws IOException {
         memberships.refreshCatalog(store.snapshot(), store.settings());
@@ -1318,5 +1375,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             pendingPreferenceOperations.clear();
         }
         runtime.close();
+        VelocityTranslationRuntime translation = translationRuntime;
+        translationRuntime = VelocityTranslationRuntime.disabled();
+        if (translation != null) translation.close();
     }
 }

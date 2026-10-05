@@ -50,7 +50,6 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
     private final Logger logger;
     private final Path dataDirectory;
     private volatile VelocityNetworkAuthority authority;
-    private volatile VelocityTranslationRuntime translationRuntime;
     private volatile ScheduledTask networkTask;
     private volatile PresenceVisibilityProvider presenceVisibilityProvider;
     private volatile SVSyncVisibilityIntegration svsyncVisibility;
@@ -71,17 +70,18 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
 
     @Subscribe
     public void onInitialize(ProxyInitializeEvent event) {
+        VelocityTranslationRuntime initialTranslation = null;
         try {
             Properties config = loadConfig();
             byte[] secret = resolveSecret(config);
-            translationRuntime = VelocityTranslationRuntime.load(dataDirectory, logger);
+            initialTranslation = VelocityTranslationRuntime.load(dataDirectory, logger);
             int pending = VelocityNetworkConfig.bounded(config, "maxPending", 256);
             int receipts = VelocityNetworkConfig.bounded(config, "receiptCapacity", 4096);
             proxy.getChannelRegistrar().register(CHANNEL);
             PREVIOUS_CHANNELS.forEach(proxy.getChannelRegistrar()::register);
             AuthorityChannelStore store = new AuthorityChannelStore(dataDirectory);
             authority = new VelocityNetworkAuthority(proxy, logger, CHANNEL, store, secret, pending, receipts,
-                    translationRuntime);
+                    initialTranslation);
             svsyncVisibility = SVSyncVisibilityIntegration.connect(proxy, logger, this::queueVisibilityChange).orElse(null);
             if (svsyncVisibility != null) presenceVisibilityProvider = player -> svsyncVisibility.visibility(player.getUniqueId());
             authority.setPresenceVisibilityProvider(presenceVisibilityProvider);
@@ -94,9 +94,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
             VelocityNetworkAuthority partiallyStarted = authority;
             authority = null;
             if (partiallyStarted != null) partiallyStarted.close();
-            VelocityTranslationRuntime translation = translationRuntime;
-            translationRuntime = null;
-            if (translation != null) translation.close();
+            if (partiallyStarted == null && initialTranslation != null) initialTranslation.close();
         }
     }
 
@@ -215,9 +213,6 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         networkTask = null;
         if (task != null) task.cancel();
         if (current != null) current.close();
-        VelocityTranslationRuntime translation = translationRuntime;
-        translationRuntime = null;
-        if (translation != null) translation.close();
         SVSyncVisibilityIntegration visibility = svsyncVisibility;
         svsyncVisibility = null;
         if (visibility != null) visibility.close();
@@ -243,7 +238,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         return config;
     }
 
-    private static byte[] resolveSecret(Properties config) {
+    static byte[] resolveSecret(Properties config) {
         String sharePass = config.getProperty("sharePass", "").trim();
         if (!sharePass.isBlank()) return SharedPassphrase.derive(sharePass);
         byte[] legacy = Base64.getDecoder().decode(config.getProperty("sharedSecret", ""));

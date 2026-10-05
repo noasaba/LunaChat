@@ -8,7 +8,8 @@ cache, language allowlist, rate limit, and executor. Paper's old
 `enabled=true` and the provider's `api-key` directly in Velocity's
 `plugins/lunachat/translation.properties`. Restrict access to that file and do
 not commit/share it. A disabled or unconfigured authority intentionally shows
-the original text. `/lcauthority status` reports readiness and recent outcomes.
+the original text. `/lcv status` reports readiness and recent outcomes; `/lcv
+reload` applies valid translation and phrase-file edits without a restart.
 
 In standalone Paper mode, translation remains local to Paper and the Paper YAML
 settings below apply. Translation is fail-open: provider errors, timeouts, rate
@@ -241,7 +242,7 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   online users across backends; saved offline users are updated as well. Locale
   and ignore preferences are preserved. Paper and Velocity must both use wire
   17 for this operation.
-- Administrators can inspect translation readiness with `/lcauthority status`
+- Administrators can inspect translation readiness with `/lcv status`
   on Velocity. It reports the selected provider/model, cache status, and counts
   by recent translation outcome without printing credentials or message text.
   `/lc admin translate status` on a networked Paper server directs operators to

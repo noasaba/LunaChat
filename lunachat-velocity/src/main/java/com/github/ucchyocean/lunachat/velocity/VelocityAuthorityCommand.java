@@ -13,8 +13,8 @@ import java.util.Set;
 
 /** Console-safe Velocity authority administration; Paper never owns catalog state. */
 final class VelocityAuthorityCommand implements SimpleCommand {
-    static final String COMMAND_NAME = "lcauthority";
-    static final String[] COMMAND_ALIASES = {"lca"};
+    static final String COMMAND_NAME = "lcv";
+    static final String[] COMMAND_ALIASES = {"lcauthority", "lca"};
     static final String ADMIN_PERMISSION = "lunachat.admin";
     private final VelocityNetworkAuthority authority;
     VelocityAuthorityCommand(VelocityNetworkAuthority authority) { this.authority = authority; }
@@ -45,6 +45,7 @@ final class VelocityAuthorityCommand implements SimpleCommand {
             }
             switch (args[0].toLowerCase()) {
                 case "status" -> source.sendPlainMessage(authority.statusLine());
+                case "reload" -> source.sendPlainMessage(authority.reloadConfiguration());
                 case "create" -> { require(args, 2); authority.createChannel(args[1], args.length >= 3 && bool(args[2])); source.sendPlainMessage("Created canonical LunaChat channel: " + args[1]); }
                 case "delete", "disable" -> { require(args, 2); authority.deleteChannel(args[1]); source.sendPlainMessage("Deleted canonical LunaChat channel: " + args[1]); }
                 case "alias" -> { require(args, 3); authority.setAlias(args[1], args[2].equals("-") ? "" : args[2]); source.sendPlainMessage("Updated LunaChat alias: " + args[1]); }
@@ -70,7 +71,7 @@ final class VelocityAuthorityCommand implements SimpleCommand {
     @Override public List<String> suggest(Invocation invocation) {
         String[] args = invocation.arguments();
         if (!allowed(invocation.source())) return List.of();
-        if (args.length <= 1) return matching(List.of("status", "list", "create", "delete", "alias", "external", "global", "setup", "default", "force", "joinable", "password", "visible", "world", "moderator", "ban", "mute"), args.length == 0 ? "" : args[0]);
+        if (args.length <= 1) return matching(List.of("status", "reload", "list", "create", "delete", "alias", "external", "global", "setup", "default", "force", "joinable", "password", "visible", "world", "moderator", "ban", "mute"), args.length == 0 ? "" : args[0]);
         String action = args[0].toLowerCase(Locale.ROOT);
         if (args.length == 2 && !action.equals("create") && !action.equals("force")) return matching(authority.channels().stream().map(c -> c.name()).toList(), args[1]);
         if (args.length == 3 && Set.of("external", "joinable", "visible", "world").contains(action)) return matching(List.of("true", "false"), args[2]);
@@ -78,7 +79,7 @@ final class VelocityAuthorityCommand implements SimpleCommand {
         return List.of();
     }
     private static void usage(CommandSource source) {
-        source.sendPlainMessage("Usage: /lunachat <status|list|create|delete|alias|external|global|setup|default|force|joinable|password|visible|world|moderator|ban|mute>");
+        source.sendPlainMessage("Usage: /lcv <status|reload|list|create|delete|alias|external|global|setup|default|force|joinable|password|visible|world|moderator|ban|mute>");
     }
     private static List<String> matching(List<String> values, String prefix) { String lower = prefix.toLowerCase(Locale.ROOT); return values.stream().filter(value -> value.toLowerCase(Locale.ROOT).startsWith(lower)).toList(); }
     private static boolean bool(String value) { if (!value.equalsIgnoreCase("true") && !value.equalsIgnoreCase("false")) throw new IllegalArgumentException("expected true or false"); return Boolean.parseBoolean(value); }
