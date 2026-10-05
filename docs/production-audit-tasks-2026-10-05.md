@@ -30,7 +30,7 @@
 | FIX-14 | P2 | Provider互換性 | OpenAI推論モデルと互換endpointの出力上限項目を整合させる | 実装済み・回帰テスト通過 |
 | VERIFY-01 | 出荷条件 | 移行・互換性 | 旧設定からの移行とコマンドを検証する | 自動テスト一部通過・実機確認は未了 |
 | VERIFY-02 | 出荷条件 | 実機 | 正常な検証環境でLunaChat / Bridgeを統合検証する | 未着手 |
-| RELEASE-01 | 出荷条件 | Git・成果物 | 修正のコミット・remote反映・配布成果物を確認する | ローカルコミット前・push/配布確認は未了 |
+| RELEASE-01 | 出荷条件 | Git・成果物 | 修正のコミット・remote反映・配布成果物を確認する | 両repoローカルcommit済み・push/配布確認は未了 |
 
 当初の優先方針はFIX-01/02、次いでFIX-03とFIX-05/06だった。現在はFIX-01〜14を実装済み。
 残る出荷条件はVERIFY-01/02とRELEASE-01。
@@ -282,7 +282,7 @@ Velocity `28577`・Paper側 `28565` / `28566` がlistenしていた。利用中�
 
 ## RELEASE-01: Git・成果物・出荷判定
 
-- [ ] 修正をコミットし、製品/API/wireの変更要否を確認する。
+- [x] LunaChat / LunaBridgeをローカルコミットし、製品/API/wireの変更要否を確認する。
 - [x] `mvn -o verify`とBridge Gradle buildを実施し、テスト結果を記録する。
 - [x] 秘密情報パターンをソース・設定で検索し、ヒットがないことを確認する。
 - [ ] push権限・対象branchを確認してremoteへ反映し、remote SHAとの一致を確認する。
@@ -290,7 +290,7 @@ Velocity `28577`・Paper側 `28565` / `28566` がlistenしていた。利用中�
 - [ ] 本番のバックアップ、同時更新、APIキー設定、ロールバック手順を整える。
 - [ ] FIX-01〜14とVERIFY-01/02の完了・残課題を確認して出荷判断する。
 
-この監査作業によるローカルcommit/push状態は、作業完了時に追記する。
+ローカルcommit: LunaChat `1e2d68d`、LunaBridge `f8e2b6e`。どちらもpushしていない。
 今回のLunaChat自動検証は281件中280件成功、失敗0、Gemini実APIテスト1件skip。
 LunaBridgeの `./gradlew clean test assemble --rerun-tasks` はBUILD SUCCESSFUL。
 いずれも本番移行・実機統合・実MySQL/MariaDB・全provider実接続の成功を証明するものではない。
