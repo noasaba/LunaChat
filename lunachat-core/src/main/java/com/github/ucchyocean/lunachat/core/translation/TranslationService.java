@@ -87,6 +87,8 @@ public final class TranslationService implements AutoCloseable {
     private final TranslationProvider provider;
     private final Config config;
     private final TranslationCache cache;
+    private final boolean cacheRequired;
+    private final AtomicBoolean cacheUnavailable = new AtomicBoolean();
     private final ThreadPoolExecutor executor;
     private final Semaphore concurrency;
     private final ConcurrentHashMap<Key, Flight> inFlight = new ConcurrentHashMap<>();
@@ -103,9 +105,16 @@ public final class TranslationService implements AutoCloseable {
     }
 
     public TranslationService(TranslationProvider provider, Config config, TranslationCache cache) {
+        this(provider, config, cache, false);
+    }
+
+    /** When required, a cache failure closes provider admission to avoid repeat paid requests. */
+    public TranslationService(TranslationProvider provider, Config config, TranslationCache cache,
+            boolean cacheRequired) {
         this.provider = Objects.requireNonNull(provider, "provider");
         this.config = Objects.requireNonNull(config, "config");
         this.cache = Objects.requireNonNull(cache, "cache");
+        this.cacheRequired = cacheRequired;
         this.concurrency = new Semaphore(config.maximumConcurrentRequests());
         this.rateTokens = config.requestsPerMinute();
         ThreadFactory factory = task -> {
@@ -208,11 +217,17 @@ public final class TranslationService implements AutoCloseable {
         TranslationCache.Entry cached = null;
         boolean cacheable = request.text().codePointCount(0, request.text().length())
                 <= config.cacheMaximumTextLength();
-        if (cacheable) {
-            try {
-                cached = cache.get(cacheKey);
-            } catch (RuntimeException ignored) {
-                // A cache outage must not prevent a provider translation.
+        if (cacheable && cacheRequired && cacheUnavailable.get()) {
+            finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE));
+            return;
+        }
+        try {
+            if (cacheable) cached = cache.get(cacheKey);
+        } catch (RuntimeException unavailable) {
+            if (cacheable && cacheRequired) {
+                cacheUnavailable.set(true);
+                finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE));
+                return;
             }
         }
         if (flight.result.isDone()) return;
@@ -263,7 +278,7 @@ public final class TranslationService implements AutoCloseable {
             if (cacheable) {
                 try { cache.put(cacheKey, translated, System.currentTimeMillis()); }
                 catch (RuntimeException ignored) {
-                    // A cache write failure must not discard a successful translation.
+                    if (cacheRequired) cacheUnavailable.set(true);
                 }
             }
             // The independent deadline task completes the request if a cache write stalls.
@@ -363,6 +378,8 @@ public final class TranslationService implements AutoCloseable {
         String rightScript = script(right);
         return leftScript.equalsIgnoreCase(rightScript);
     }
+
+    public boolean isCacheAvailable() { return !cacheUnavailable.get(); }
 
     private static String script(String[] pieces) {
         for (String piece : pieces) if (piece.length() == 4) return piece;

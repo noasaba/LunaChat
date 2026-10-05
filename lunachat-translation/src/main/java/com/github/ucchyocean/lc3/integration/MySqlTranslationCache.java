@@ -17,7 +17,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /** Shared MySQL/MariaDB-backed translation cache for Paper servers. */
-final class MySqlTranslationCache implements TranslationCache {
+public final class MySqlTranslationCache implements TranslationCache {
     private static final Pattern TABLE_NAME = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,63}");
 
     private final MariaDbPoolDataSource pool;
@@ -25,12 +25,12 @@ final class MySqlTranslationCache implements TranslationCache {
     private final int maximumSize;
     private final int queryTimeoutSeconds;
 
-    MySqlTranslationCache(String jdbcUrl, String username, String password, String tableName,
+    public MySqlTranslationCache(String jdbcUrl, String username, String password, String tableName,
             int maximumSize, int poolSize) throws SQLException {
         this(jdbcUrl, username, password, tableName, maximumSize, poolSize, 2000);
     }
 
-    MySqlTranslationCache(String jdbcUrl, String username, String password, String tableName,
+    public MySqlTranslationCache(String jdbcUrl, String username, String password, String tableName,
             int maximumSize, int poolSize, int operationTimeoutMillis) throws SQLException {
         if (maximumSize < 0) throw new IllegalArgumentException("maximumSize must be >= 0");
         if (poolSize < 1 || poolSize > 64) throw new IllegalArgumentException("poolSize must be between 1 and 64");
@@ -141,7 +141,7 @@ final class MySqlTranslationCache implements TranslationCache {
         }
     }
 
-    static void ensureMatchingSuccessesColumn(Connection connection, String tableName) throws SQLException {
+    public static void ensureMatchingSuccessesColumn(Connection connection, String tableName) throws SQLException {
         ensureMatchingSuccessesColumn(connection, tableName, 2);
     }
 
@@ -226,7 +226,7 @@ final class MySqlTranslationCache implements TranslationCache {
         return buildConnectionUrl(jdbcUrl, poolSize, 2000);
     }
 
-    static String buildConnectionUrl(String jdbcUrl, int poolSize, int operationTimeoutMillis) {
+    public static String buildConnectionUrl(String jdbcUrl, int poolSize, int operationTimeoutMillis) {
         String url = jdbcUrl == null ? "" : jdbcUrl.trim();
         if (!url.regionMatches(true, 0, "jdbc:mariadb://", 0, "jdbc:mariadb://".length())) {
             throw new IllegalArgumentException("MySQL/MariaDB cache jdbc-url must use jdbc:mariadb://");

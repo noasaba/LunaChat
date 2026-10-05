@@ -12,7 +12,8 @@ public record TranslationResult(String text, Status status) {
         FALLBACK_RATE_LIMITED,
         FALLBACK_CIRCUIT_OPEN,
         FALLBACK_OVERLOADED,
-        FALLBACK_CLOSED
+        FALLBACK_CLOSED,
+        FALLBACK_CACHE_UNAVAILABLE
     }
 
     public TranslationResult {

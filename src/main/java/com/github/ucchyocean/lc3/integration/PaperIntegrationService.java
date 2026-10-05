@@ -67,11 +67,11 @@ public final class PaperIntegrationService {
         playerIgnorePreferences = "network_edge".equals(config.getIntegrationRole())
                 ? PlayerIgnorePreferences.inMemory()
                 : PlayerIgnorePreferences.open(new java.io.File(plugin.getDataFolder(), "player-ignores.yml"), logger);
-        translation = PaperTranslationDispatcher.create(config, logger, translationPreferences);
         refresh();
         if ("network_edge".equals(config.getIntegrationRole())) {
             runtime = IntegrationRuntime.edge(directory, Clock.systemUTC());
             networkEdge = PaperNetworkEdge.create(plugin, this, config);
+            translation = createTranslationDispatcher(config);
         } else if ("standalone".equals(config.getIntegrationRole())) {
             runtime = IntegrationRuntime.authority(RuntimeRole.STANDALONE_AUTHORITY, directory,
                     new com.github.ucchyocean.lunachat.core.ExternalDeliverySink() {
@@ -85,6 +85,7 @@ public final class PaperIntegrationService {
                     }, Clock.systemUTC(), config.getIntegrationServerId(),
                     config.getIntegrationMaxPending(), config.getIntegrationDedupCapacity());
             networkEdge = null;
+            translation = createTranslationDispatcher(config);
         } else {
             throw new IllegalArgumentException("Unknown integration.role: " + config.getIntegrationRole());
         }
@@ -294,6 +295,31 @@ public final class PaperIntegrationService {
         if (plugin == null) {
             return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
         }
+        if (networkEdge != null) {
+            Set<String> targets = runtime.externalTranslationDemandSnapshot()
+                    .getOrDefault(message.channelId(), Set.of());
+            if (targets.isEmpty() || translation == null) {
+                return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
+            }
+            List<java.util.concurrent.CompletableFuture<Map.Entry<String, String>>> translations = targets.stream()
+                    .map(target -> {
+                        LanguageTag language = LanguageTag.parse(target).orElse(null);
+                        if (language == null) return java.util.concurrent.CompletableFuture
+                                .<Map.Entry<String, String>>completedFuture(null);
+                        return translation.translateForExternalTarget(message.content(), sourceLanguage, language,
+                                message.channelId().value()).thenApply(result -> result
+                                        .filter(value -> !value.equals(message.content()))
+                                        .map(value -> Map.entry(language.value(), value)).orElse(null));
+                    }).toList();
+            return java.util.concurrent.CompletableFuture.allOf(
+                    translations.toArray(java.util.concurrent.CompletableFuture[]::new)).thenApply(ignored -> {
+                        Map<String, String> result = new java.util.HashMap<>();
+                        translations.stream().map(java.util.concurrent.CompletableFuture::join)
+                                .filter(java.util.Objects::nonNull)
+                                .forEach(entry -> result.put(entry.getKey(), entry.getValue()));
+                        return Map.copyOf(result);
+                    });
+        }
         return externalTranslation(runtime, translation, plugin.getLunaChatConfig().isTranslationExternalEnabled(),
                 plugin.getLunaChatConfig().getTranslationExternalTargetLanguage(), message, sourceLanguage);
     }
@@ -305,7 +331,8 @@ public final class PaperIntegrationService {
                 || !runtime.isExternalTranslationDemanded(message.channelId(), target.value())) {
             return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
         }
-        return translation.translateForExternalTarget(message.content(), sourceLanguage, target)
+        return translation.translateForExternalTarget(message.content(), sourceLanguage, target,
+                message.channelId().value())
                 .thenApply(translated -> translated
                         .map(text -> Map.of(target.value(), text))
                         .orElseGet(Map::of));
@@ -325,6 +352,8 @@ public final class PaperIntegrationService {
     /** Reports this Paper process' local translation setup without revealing any credential values. */
     public String translationProviderStatus() {
         if (plugin == null) return "§c翻訳プロバイダー状態はPaperプラグイン上でのみ確認できます。";
+        if (networkEdge != null) return "§7翻訳プロバイダーとDBキャッシュはVelocityが管理します。"
+                + " §7Velocityで/lcauthority statusを確認してください。";
         return PaperTranslationDispatcher.translationRuntimeStatus(plugin.getLunaChatConfig()).toAdminMessage();
     }
 
@@ -684,11 +713,78 @@ public final class PaperIntegrationService {
     public void reloadTranslation() {
         PaperTranslationDispatcher previous = translation;
         if (previous != null) previous.close();
-        translation = PaperTranslationDispatcher.create(plugin.getLunaChatConfig(), logger, translationPreferences);
+        translation = createTranslationDispatcher(plugin.getLunaChatConfig());
+    }
+
+    private PaperTranslationDispatcher createTranslationDispatcher(LunaChatConfig config) {
+        if (networkEdge == null) return PaperTranslationDispatcher.create(config, logger, translationPreferences);
+        return PaperTranslationDispatcher.networkClient(config, logger, translationPreferences,
+                (recipient, channelId, source, target, text) -> recipient == null
+                        ? networkEdge.translateExternal(channelId, source, target, text)
+                        : networkEdge.translate(recipient, source, target, text));
     }
 
     public List<TranslationPhraseBook.Entry> translationPhrases() {
         return PaperTranslationDispatcher.loadPhraseEntries(logger);
+    }
+
+    public CompletableFuture<com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec.State>
+            translationPhraseRequest(com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec.Request request) {
+        if (networkEdge != null) return networkEdge.requestTranslationPhrases(request);
+        try {
+            var codec = new com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec();
+            List<TranslationPhraseBook.Entry> entries = new java.util.ArrayList<>(translationPhrases());
+            String status = "OK";
+            switch (request.action()) {
+                case LIST -> {
+                    entries.sort(java.util.Comparator.comparing((TranslationPhraseBook.Entry entry) -> entry.source().value())
+                            .thenComparing(entry -> entry.target().value()).thenComparing(TranslationPhraseBook.Entry::text));
+                    int from = Math.min(request.offset(), entries.size());
+                    int to = Math.min(entries.size(), from + codec.PAGE_SIZE);
+                    return CompletableFuture.completedFuture(new com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec.State(
+                            "OK", entries.size(), entries.subList(from, to)));
+                }
+                case ADD -> {
+                    TranslationPhraseBook.Entry entry = new TranslationPhraseBook.Entry(LanguageTag.of(request.source()),
+                            request.text(), LanguageTag.of(request.target()), request.translation());
+                    entries.removeIf(existing -> existing.source().equals(entry.source())
+                            && existing.target().equals(entry.target()) && existing.text().equals(entry.text()));
+                    entries.add(entry);
+                }
+                case REMOVE -> {
+                    boolean removed = entries.removeIf(existing -> existing.source().value().equals(request.source())
+                            && existing.target().value().equals(request.target()) && existing.text().equals(request.text()));
+                    if (!removed) status = "NOT_FOUND";
+                }
+            }
+            if ("NOT_FOUND".equals(status)) return CompletableFuture.completedFuture(
+                    new com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec.State(status, entries.size(), List.of()));
+            PaperTranslationDispatcher.savePhraseEntries(logger, entries);
+            PaperTranslationDispatcher currentTranslation = translation;
+            if (currentTranslation != null) currentTranslation.reloadPhraseBook(logger);
+            return CompletableFuture.completedFuture(new com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec.State(
+                    status, entries.size(), List.of()));
+        } catch (IOException | RuntimeException failure) {
+            return CompletableFuture.failedFuture(failure);
+        }
+    }
+
+    public CompletableFuture<Integer> importLocalTranslationPhrases() {
+        List<TranslationPhraseBook.Entry> entries = PaperTranslationDispatcher.loadPhraseEntries(logger);
+        CompletableFuture<Integer> imported = CompletableFuture.completedFuture(0);
+        for (TranslationPhraseBook.Entry entry : entries) {
+            imported = imported.thenCompose(count -> translationPhraseRequest(
+                    com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec.Request.add(entry))
+                    .thenApply(state -> {
+                        if (state == null || !"OK".equals(state.status())) {
+                            throw new java.util.concurrent.CompletionException(
+                                    new IOException("Velocity phrasebook import stopped: "
+                                            + (state == null ? "no response" : state.status())));
+                        }
+                        return count + 1;
+                    }));
+        }
+        return imported;
     }
 
     public void addTranslationPhrase(TranslationPhraseBook.Entry entry) throws IOException {

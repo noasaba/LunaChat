@@ -49,6 +49,11 @@ import java.util.logging.Logger;
 
 /** Paper-local player language preferences and translated delivery. */
 final class PaperTranslationDispatcher implements AutoCloseable {
+    @FunctionalInterface
+    interface RemoteTranslator {
+        java.util.concurrent.CompletableFuture<TranslationResult> translate(java.util.UUID recipient,
+                String channelId, String sourceLanguage, LanguageTag target, String text);
+    }
     private static final int MAX_PENDING_DELIVERIES = 128;
     private static final int MAX_DELIVERIES_PER_TICK = 64;
     private static final AtomicInteger PENDING_DELIVERIES = new AtomicInteger();
@@ -77,6 +82,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     private final TranslationProfile profile;
     private final PlayerTranslationPreferences preferences;
     private final Logger logger;
+    private final RemoteTranslator remoteTranslator;
     private final EnumMap<TranslationResult.Status, Long> lastFallbackWarningNanos =
             new EnumMap<>(TranslationResult.Status.class);
     private final EnumMap<TranslationResult.Status, Long> suppressedFallbackCounts =
@@ -137,12 +143,25 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
             TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences, Logger logger) {
+        this(config, service, profile, phraseBook, preferences, logger, null);
+    }
+
+    private PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
+            TranslationPhraseBook phraseBook, PlayerTranslationPreferences preferences, Logger logger,
+            RemoteTranslator remoteTranslator) {
         this.config = config;
         this.service = service;
         this.profile = profile;
         this.phraseBook = phraseBook;
         this.preferences = preferences;
         this.logger = logger;
+        this.remoteTranslator = remoteTranslator;
+    }
+
+    static PaperTranslationDispatcher networkClient(LunaChatConfig config, Logger logger,
+            PlayerTranslationPreferences preferences, RemoteTranslator remoteTranslator) {
+        return new PaperTranslationDispatcher(config, null, null, TranslationPhraseBook.empty(),
+                preferences, logger, remoteTranslator);
     }
 
     static PaperTranslationDispatcher create(LunaChatConfig config, Logger logger,
@@ -573,9 +592,11 @@ final class PaperTranslationDispatcher implements AutoCloseable {
      * optional feature is inactive, allowing the legacy loop to run untouched.
      */
     boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format) {
-        if (service == null && phraseBook.isEmpty()) return false;
-        LanguageTag source = configuredSourceLanguage(sourceLocale);
-        if (body.length() > config.getTranslationMaximumMessageLength()) return false;
+        if (service == null && phraseBook.isEmpty() && remoteTranslator == null) return false;
+        LanguageTag source = remoteTranslator == null ? configuredSourceLanguage(sourceLocale)
+                : sourceLanguage(sourceLocale);
+        if (body.codePointCount(0, body.length()) > (remoteTranslator == null
+                ? config.getTranslationMaximumMessageLength() : 4096)) return false;
         for (ChannelMember member : recipients) {
             if (!(member instanceof com.github.ucchyocean.lc3.member.ChannelMemberBukkit bukkit)
                     || bukkit.getPlayer() == null) continue;
@@ -590,12 +611,13 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 continue;
             }
             LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
-            if (source == null || target == null || sameLanguage(source, target)) {
+            if ((source == null && remoteTranslator == null) || target == null
+                    || (source != null && sameLanguage(source, target))) {
                 slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
                 continue;
             }
             try {
-                translate(body, source, target).whenComplete((translation, failure) -> {
+                translate(body, source, target, recipient.getUniqueId(), "", sourceLocale).whenComplete((translation, failure) -> {
                     String translated = failure == null ? translatedDisplay(translation, body) : body;
                     slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, translated, format)));
                 });
@@ -608,9 +630,11 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     boolean dispatchNormal(String sourceLocale, String body, Collection<Player> recipients,
             String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
-        if (service == null && phraseBook.isEmpty()) return false;
-        LanguageTag source = configuredSourceLanguage(sourceLocale);
-        if (body.length() > config.getTranslationMaximumMessageLength()) return false;
+        if (service == null && phraseBook.isEmpty() && remoteTranslator == null) return false;
+        LanguageTag source = remoteTranslator == null ? configuredSourceLanguage(sourceLocale)
+                : sourceLanguage(sourceLocale);
+        if (body.codePointCount(0, body.length()) > (remoteTranslator == null
+                ? config.getTranslationMaximumMessageLength() : 4096)) return false;
         for (Player recipient : recipients) {
             DeliverySlot slot = reserve(recipient);
             if (slot == null) {
@@ -626,14 +650,15 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 continue;
             }
             LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
-            if (source == null || target == null || sameLanguage(source, target)) {
+            if ((source == null && remoteTranslator == null) || target == null
+                    || (source != null && sameLanguage(source, target))) {
                 String rendered = compose(body, japanizeTemplate, japanizeText);
                 slot.complete(() -> sendIfConnected(recipient,
                         () -> sendNormal(recipient, rendered, format, displayName, clickable)));
                 continue;
             }
             try {
-                translate(body, source, target).whenComplete((result, failure) -> {
+                translate(body, source, target, recipient.getUniqueId(), "", sourceLocale).whenComplete((result, failure) -> {
                     String translated = compose(failure == null ? translatedDisplay(result, body) : body,
                             japanizeTemplate, japanizeText);
                     slot.complete(() -> sendIfConnected(recipient,
@@ -650,6 +675,27 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     java.util.concurrent.CompletableFuture<TranslationResult> translate(
             String body, LanguageTag source, LanguageTag target) {
+        return translate(body, source, target, null, "", source == null ? "" : source.value());
+    }
+
+    private java.util.concurrent.CompletableFuture<TranslationResult> translate(String body,
+            LanguageTag source, LanguageTag target, java.util.UUID recipient, String channelId,
+        String originalSourceLanguage) {
+        if (remoteTranslator == null && source != null) {
+            String custom = phraseBook.find(body, source, target);
+            if (custom != null) return java.util.concurrent.CompletableFuture.completedFuture(
+                    TranslationResult.translated(custom));
+        }
+        if (remoteTranslator != null) {
+            return remoteTranslator.translate(recipient, channelId,
+                    source == null ? originalSourceLanguage : source.value(), target, body)
+                    .thenApply(result -> {
+                        if (result != null) reportFallback(result.status());
+                        return result;
+                    })
+                    .exceptionally(failure -> TranslationResult.original(body,
+                            TranslationResult.Status.FALLBACK_PROVIDER_ERROR));
+        }
         source = allowedLanguage(source);
         target = allowedLanguage(target);
         if (source == null || target == null) {
@@ -676,13 +722,21 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     java.util.concurrent.CompletableFuture<Optional<String>> translateForExternalTarget(
             String body, String sourceLocale, LanguageTag target) {
-        LanguageTag source = allowedLanguage(sourceLanguage(sourceLocale));
-        LanguageTag allowedTarget = allowedLanguage(target);
-        if (body == null || body.isBlank() || body.length() > config.getTranslationMaximumMessageLength()
-                || source == null || allowedTarget == null || sameLanguage(source, allowedTarget)) {
+        return translateForExternalTarget(body, sourceLocale, target, "");
+    }
+
+    java.util.concurrent.CompletableFuture<Optional<String>> translateForExternalTarget(
+            String body, String sourceLocale, LanguageTag target, String channelId) {
+        LanguageTag source = remoteTranslator == null ? allowedLanguage(sourceLanguage(sourceLocale))
+                : sourceLanguage(sourceLocale);
+        LanguageTag allowedTarget = remoteTranslator == null ? allowedLanguage(target) : target;
+        if (body == null || body.isBlank() || body.codePointCount(0, body.length()) > (remoteTranslator == null
+                ? config.getTranslationMaximumMessageLength() : 4096)
+                || (source == null && remoteTranslator == null) || allowedTarget == null
+                || (source != null && sameLanguage(source, allowedTarget))) {
             return java.util.concurrent.CompletableFuture.completedFuture(Optional.empty());
         }
-        return translate(body, source, allowedTarget).thenApply(result ->
+        return translate(body, source, allowedTarget, null, channelId, sourceLocale).thenApply(result ->
                 result != null && result.status() == TranslationResult.Status.TRANSLATED
                         && !result.text().equals(body) ? Optional.of(result.text()) : Optional.empty());
     }
@@ -714,6 +768,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     private LanguageTag targetLanguage(java.util.UUID playerId, String clientLocale) {
+        if (remoteTranslator != null) return selectedLanguage(preferences.get(playerId), clientLocale);
         return selectedLanguage(preferences.get(playerId), clientLocale, allowedLanguages());
     }
 

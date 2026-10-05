@@ -15,7 +15,7 @@
 - `TranslationService`、`TranslationCache`など中核は`lunachat-core`にあるが、provider実装とSQLite/MySQLキャッシュ実装はPaper成果物側に置かれている。Velocity成果物には現在それらの依存がない。
 - 通常チャットはPaperでフィルターと受信者選択を行い、Paperが各ローカル受信者向け翻訳・描画をする。クロスサーバー表示でも、受信側Paperが個々の受信者を知っている。
 - Velocityにはネットワーク共通の翻訳ON/OFFと言語overrideが永続化されている。未指定のオンラインプレイヤーlocaleはVelocity APIから参照可能。ただし、Paperイベントでプラグインが変更したrecipient集合やhide/ignore/channel/range等の最終対象者判定をVelocityだけで完全再現できるとは限らない。
-- 現行wireは16。メッセージへ言語別本文を付加する仕組み、外部翻訳需要のsnapshot、APIのsource-language overloadはあるが、PaperからVelocityへの翻訳RPCはない。新しいrequest/result frameを追加するならwire 17にし、Paper/Velocityを同時更新する。
+- 着手時wireは16だったため、このブランチでは翻訳RPCを加えてwire 17に更新する。Paper/Velocityを同時更新し、wire 16以下のpeerは拒否する。
 - 現行のSQLite/MySQL cacheはキャッシュ全件をJava heapに載せず、DBを直接参照する。DB初期化失敗時は無制限になり得るin-memory fallbackがある。`expire-after-days: -1`はDBの容量evictionも止めるため、永続DBは無制限に増える。
 
 ## 目標アーキテクチャ
@@ -103,4 +103,16 @@ Paperは対象UUID、またはそのUUIDから導出した許可言語ごとの�
 4. 各Paperの既存SQLite cacheを統合するimporterを実装するか、空cacheで始めて旧DBをbackup保管するか。
 5. standalone Paperの翻訳は互換維持として残すか、network-only移行後に共通サービスへも接続するか。
 
-この文書は計画であり、コード・config・wireは変更していない。実装開始時はまずWP-0で未決事項1〜2を確定し、各work packageの担当と所有ファイルを宣言してから並行着手する。
+この文書を実装基準とし、WP-0は「PaperがBukkit確定受信者UUIDを送る」「Velocityがlocale/preference/allowlistを再検証」「チャットRPC待ちは5秒で原文へ戻る」と確定した。RPC payloadは本文4096 code pointまで、単一recipientまたはexternal-demand channel単位。実装はブランチ `c/velocity-translation-migration` で進行中。
+
+## ブランチ実装の進捗
+
+- [x] WP-0: UUID recipientを採用し、外部翻訳はstable channel ID + target languageで検証。Paper応答期限は5秒、request/resultはwire 17。
+- [x] WP-1: Gemini / DeepL / Google / OpenAI / DeepSeek / Ollama / OpenAI-compatible providerをPaper依存から共有translation moduleへ移動。
+- [x] WP-2: SQLiteとMariaDB/MySQL cache実装を共有moduleへ移動。network modeはDB-only、memory result cache=0、DBエラー後はproviderを閉塞。
+- [x] WP-3: Velocity専用`translation.properties`、env secret、provider/service lifecycle、共通RPM・executor上限・statusを追加。
+- [x] WP-4: 認証wire 17 translation request/resultとphrasebook management codecを実装。Paper/Velocityともwire 16以下を拒否。
+- [x] WP-5/WP-6: Paper network edge RPC、Bukkit受信者・表示順維持、stale locale/backend結果の破棄、原文のみ一度表示を接続。
+- [x] WP-7: LunaBridgeのexternal demandがあるchannel/targetだけを翻訳し、空sourceは再利用可能な英語/日本語detectorで判定。Bridge API契約は変更なし。
+- [x] WP-8: 既存設定の対応表、phrasebook一括import、共有Velocity phrase store、運用移行ガイドを追加。既存Paper DB cacheはbackup保持・cold startとし自動mergeしない。
+- [ ] WP-9: codec/cache/store unit回帰とPaper/Velocity compileは実施。2+ Paper実機、provider呼出数、Discord/API、DB障害下のnetwork E2Eは`mc_server_test`でリリース前に実施する。

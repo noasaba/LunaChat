@@ -2,9 +2,9 @@ package com.github.ucchyocean.lunachat.core.network;
 
 /** Single source of truth for the production Paper/Velocity wire identity. */
 public final class NetworkProtocol {
-    // Wire 16 adds empty PRIVATE_REQUEST support for opening tell/reply state.
-    // It also includes wire 14 translated variants and wire 15 demand snapshots.
-    public static final int VERSION = 16;
+    // Wire 17 adds authenticated Paper-to-Velocity translation request/result frames.
+    // It includes wire 16 features plus authenticated translation RPC (wire 17).
+    public static final int VERSION = 17;
     public static final String CHANNEL = "lunachat:network_v" + VERSION;
 
     private NetworkProtocol() {}

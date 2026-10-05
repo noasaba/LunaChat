@@ -25,6 +25,10 @@ import com.github.ucchyocean.lunachat.core.network.PresenceCodec;
 import com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec;
 import com.github.ucchyocean.lunachat.core.network.NetworkProtocol;
 import com.github.ucchyocean.lunachat.core.network.ExternalTranslationDemandCodec;
+import com.github.ucchyocean.lunachat.core.network.TranslationRpcCodec;
+import com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.messaging.PluginMessageListener;
@@ -61,6 +65,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     private final PresenceCodec presences = new PresenceCodec();
     private final PlayerPreferencesCodec playerPreferences = new PlayerPreferencesCodec();
     private final ExternalTranslationDemandCodec externalTranslationDemands = new ExternalTranslationDemandCodec();
+    private final TranslationRpcCodec translationRpc = new TranslationRpcCodec();
+    private final TranslationPhraseCodec translationPhraseCodec = new TranslationPhraseCodec();
     private final Map<UUID, PendingChange> changes = new LinkedHashMap<>();
     private record PendingChange(AuthoritySnapshotCodec.Change change, Instant expires,
             CompletableFuture<Boolean> completion) {}
@@ -82,6 +88,12 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     private final Map<UUID, AcceptedMessage> inboundReceipts = new LinkedHashMap<>();
     private final Map<UUID, InboundPending> inboundPending = new LinkedHashMap<>();
     private final Map<UUID, CompletableFuture<PrivateMessageCodec.Result>> privateRequests = new LinkedHashMap<>();
+    private record PendingTranslation(String original, CompletableFuture<TranslationResult> completion) {}
+    private final Map<UUID, PendingTranslation> translationRequests = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.Semaphore translationSlots = new java.util.concurrent.Semaphore(512);
+    private final Map<UUID, CompletableFuture<TranslationPhraseCodec.State>> phraseRequests =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.Semaphore phraseSlots = new java.util.concurrent.Semaphore(128);
     private record PendingPreference(UUID owner, Instant expires,
             CompletableFuture<PlayerPreferencesCodec.State> completion) {}
     private final Map<UUID, PendingPreference> preferenceRequests = new LinkedHashMap<>();
@@ -157,6 +169,126 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 new PrivateMessageCodec.Request(sender, senderName, targetName, content, sourceLanguage)), Instant.now().plusSeconds(10));
         Bukkit.getScheduler().runTaskLater(plugin, () -> { CompletableFuture<PrivateMessageCodec.Result> p=privateRequests.remove(id); if(p!=null)p.complete(new PrivateMessageCodec.Result("TIMEOUT",null,"",null)); }, 200L);
         return result;
+    }
+
+    CompletableFuture<TranslationResult> translate(UUID recipient, String sourceLanguage,
+            LanguageTag targetLanguage, String text) {
+        return requestTranslation(new TranslationRpcCodec.Request(recipient, "", text,
+                sourceLanguage == null ? "" : sourceLanguage, targetLanguage.value()), text);
+    }
+
+    CompletableFuture<TranslationResult> translateExternal(String channelId, String sourceLanguage,
+            LanguageTag targetLanguage, String text) {
+        return requestTranslation(new TranslationRpcCodec.Request(null, channelId, text,
+                sourceLanguage == null ? "" : sourceLanguage, targetLanguage.value()), text);
+    }
+
+    private CompletableFuture<TranslationResult> requestTranslation(TranslationRpcCodec.Request request,
+            String original) {
+        if (!isReady() || !catalogSynchronized.get()) return CompletableFuture.completedFuture(
+                TranslationResult.original(original, TranslationResult.Status.FALLBACK_CLOSED));
+        if (!translationSlots.tryAcquire()) return CompletableFuture.completedFuture(
+                TranslationResult.original(original, TranslationResult.Status.FALLBACK_OVERLOADED));
+        UUID requestId = UUID.randomUUID();
+        CompletableFuture<TranslationResult> completion = new CompletableFuture<>();
+        PendingTranslation pending = new PendingTranslation(original, completion);
+        if (translationRequests.putIfAbsent(requestId, pending) != null) {
+            translationSlots.release();
+            return CompletableFuture.completedFuture(TranslationResult.original(original,
+                    TranslationResult.Status.FALLBACK_OVERLOADED));
+        }
+        byte[] payload;
+        try {
+            payload = translationRpc.encodeRequest(request);
+        } catch (RuntimeException invalid) {
+            removeTranslation(requestId);
+            return CompletableFuture.completedFuture(
+                    TranslationResult.original(original, TranslationResult.Status.FALLBACK_CLOSED));
+        }
+        try {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (translationRequests.get(requestId) != pending) return;
+                Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
+                if (!isReady() || !catalogSynchronized.get() || carrier == null) {
+                    PendingTranslation removed = removeTranslation(requestId);
+                    if (removed != null) removed.completion().complete(TranslationResult.original(original,
+                            TranslationResult.Status.FALLBACK_CLOSED));
+                    return;
+                }
+                try {
+                    send(carrier, FrameType.TRANSLATION_REQUEST, requestId, payload, Instant.now().plusSeconds(5));
+                } catch (RuntimeException sendFailure) {
+                    PendingTranslation removed = removeTranslation(requestId);
+                    if (removed != null) removed.completion().complete(TranslationResult.original(original,
+                            TranslationResult.Status.FALLBACK_CLOSED));
+                    return;
+                }
+                Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                    PendingTranslation pendingTranslation = removeTranslation(requestId);
+                    if (pendingTranslation != null) pendingTranslation.completion().complete(TranslationResult.original(
+                            original, TranslationResult.Status.FALLBACK_TIMEOUT));
+                }, 100L);
+            });
+        } catch (RuntimeException schedulerUnavailable) {
+            PendingTranslation removed = removeTranslation(requestId);
+            if (removed != null) removed.completion().complete(TranslationResult.original(original,
+                    TranslationResult.Status.FALLBACK_CLOSED));
+        }
+        return completion;
+    }
+
+    private PendingTranslation removeTranslation(UUID id) {
+        PendingTranslation removed = translationRequests.remove(id);
+        if (removed != null) translationSlots.release();
+        return removed;
+    }
+
+    CompletableFuture<TranslationPhraseCodec.State> requestTranslationPhrases(TranslationPhraseCodec.Request request) {
+        if (!isReady() || !catalogSynchronized.get()) return CompletableFuture.completedFuture(
+                new TranslationPhraseCodec.State("UNAVAILABLE", 0, java.util.List.of()));
+        if (!phraseSlots.tryAcquire()) return CompletableFuture.completedFuture(
+                new TranslationPhraseCodec.State("UNAVAILABLE", 0, java.util.List.of()));
+        UUID requestId = UUID.randomUUID();
+        CompletableFuture<TranslationPhraseCodec.State> completion = new CompletableFuture<>();
+        if (phraseRequests.putIfAbsent(requestId, completion) != null) {
+            phraseSlots.release();
+            return CompletableFuture.completedFuture(new TranslationPhraseCodec.State("UNAVAILABLE", 0, java.util.List.of()));
+        }
+        byte[] payload;
+        try { payload = translationPhraseCodec.encodeRequest(request); }
+        catch (RuntimeException invalid) {
+            removePhraseRequest(requestId);
+            return CompletableFuture.completedFuture(new TranslationPhraseCodec.State("INVALID", 0, java.util.List.of()));
+        }
+        try {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!phraseRequests.containsKey(requestId)) return;
+                Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
+                if (carrier == null || !isReady() || !catalogSynchronized.get()) {
+                    CompletableFuture<TranslationPhraseCodec.State> pending = removePhraseRequest(requestId);
+                    if (pending != null) pending.complete(new TranslationPhraseCodec.State(
+                            "UNAVAILABLE", 0, java.util.List.of()));
+                    return;
+                }
+                send(carrier, FrameType.TRANSLATION_PHRASE_REQUEST, requestId, payload,
+                        Instant.now().plusSeconds(10));
+                Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                    CompletableFuture<TranslationPhraseCodec.State> pending = removePhraseRequest(requestId);
+                    if (pending != null) pending.complete(new TranslationPhraseCodec.State(
+                            "TIMEOUT", 0, java.util.List.of()));
+                }, 200L);
+            });
+        } catch (RuntimeException schedulerUnavailable) {
+            CompletableFuture<TranslationPhraseCodec.State> pending = removePhraseRequest(requestId);
+            if (pending != null) pending.complete(new TranslationPhraseCodec.State("UNAVAILABLE", 0, java.util.List.of()));
+        }
+        return completion;
+    }
+
+    private CompletableFuture<TranslationPhraseCodec.State> removePhraseRequest(UUID id) {
+        CompletableFuture<TranslationPhraseCodec.State> removed = phraseRequests.remove(id);
+        if (removed != null) phraseSlots.release();
+        return removed;
     }
 
     synchronized void loadPlayerPreferences(UUID owner) {
@@ -380,6 +512,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 protocolHintReported = false;
                 catalogSynchronized.set(false);
                 integration.networkConnected();
+                failPendingTranslations(TranslationResult.Status.FALLBACK_CLOSED);
+                failPendingPhraseRequests();
                 // A READY can follow an authority restart or session reset.
                 // Never trust per-player state cached by the old session.
                 invalidatePlayerPreferences();
@@ -439,6 +573,14 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
             } else if (frame.type() == FrameType.PRIVATE_RESULT && frame.logicalMessageId() != null) {
                 CompletableFuture<PrivateMessageCodec.Result> completion = privateRequests.remove(frame.logicalMessageId());
                 if (completion != null) completion.complete(privateMessages.decodeResult(frame.payload()));
+            } else if (frame.type() == FrameType.TRANSLATION_RESULT && frame.logicalMessageId() != null) {
+                TranslationResult result = translationRpc.decodeResult(frame.payload());
+                PendingTranslation pending = removeTranslation(frame.logicalMessageId());
+                if (pending != null) pending.completion().complete(result);
+            } else if (frame.type() == FrameType.TRANSLATION_PHRASE_STATE && frame.logicalMessageId() != null) {
+                TranslationPhraseCodec.State state = translationPhraseCodec.decodeState(frame.payload());
+                CompletableFuture<TranslationPhraseCodec.State> pending = removePhraseRequest(frame.logicalMessageId());
+                if (pending != null) pending.complete(state);
             } else if (frame.type() == FrameType.PLAYER_PREFERENCES_STATE) {
                 PlayerPreferencesCodec.State state = playerPreferences.decodeState(frame.payload());
                 PendingPreference pending = frame.logicalMessageId() == null ? null
@@ -773,6 +915,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     }
 
     @Override public void close() {
+        failPendingTranslations(TranslationResult.Status.FALLBACK_CLOSED);
+        failPendingPhraseRequests();
         changes.values().forEach(p -> p.completion().complete(false)); changes.clear();
         creates.values().forEach(p -> p.completion.complete(PaperIntegrationService.ChannelCreationResult.UNAVAILABLE));
         creates.clear();
@@ -795,5 +939,19 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         if (taskId != 0) Bukkit.getScheduler().cancelTask(taskId);
         Bukkit.getMessenger().unregisterIncomingPluginChannel(plugin, CHANNEL, this);
         Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, CHANNEL);
+    }
+
+    private void failPendingPhraseRequests() {
+        phraseRequests.keySet().forEach(id -> {
+            CompletableFuture<TranslationPhraseCodec.State> pending = removePhraseRequest(id);
+            if (pending != null) pending.complete(new TranslationPhraseCodec.State("UNAVAILABLE", 0, java.util.List.of()));
+        });
+    }
+
+    private void failPendingTranslations(TranslationResult.Status status) {
+        translationRequests.forEach((id, pending) -> {
+            if (removeTranslation(id) == pending) pending.completion().complete(
+                    TranslationResult.original(pending.original(), status));
+        });
     }
 }

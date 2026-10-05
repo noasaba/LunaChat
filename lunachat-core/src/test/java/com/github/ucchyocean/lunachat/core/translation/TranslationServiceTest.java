@@ -120,6 +120,52 @@ class TranslationServiceTest {
     }
 
     @Test
+    void requiredCacheFailureBlocksPaidProviderCalls() {
+        AtomicInteger providerCalls = new AtomicInteger();
+        TranslationCache unavailable = new TranslationCache() {
+            @Override public Entry get(Key key) { throw new IllegalStateException("database offline"); }
+            @Override public void put(Key key, String translatedText, long storedAtMillis) { }
+            @Override public void remove(Key key) { }
+        };
+        try (TranslationService service = new TranslationService(request -> {
+            providerCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("こんにちは");
+        }, config(), unavailable, true)) {
+            TranslationResult first = service.translate(request("hello", EN, JA)).join();
+            TranslationResult second = service.translate(request("hello again", EN, JA)).join();
+            assertEquals("hello", first.text());
+            assertEquals(TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE, first.status());
+            assertEquals(TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE, second.status());
+            assertEquals(0, providerCalls.get());
+            assertFalse(service.isCacheAvailable());
+        }
+    }
+
+    @Test
+    void requiredCacheWriteFailureAllowsCurrentResultButBlocksSubsequentProviderCalls() {
+        AtomicInteger providerCalls = new AtomicInteger();
+        TranslationCache writeUnavailable = new TranslationCache() {
+            @Override public Entry get(Key key) { return null; }
+            @Override public void put(Key key, String translatedText, long storedAtMillis) {
+                throw new IllegalStateException("database became read-only");
+            }
+            @Override public void remove(Key key) { }
+        };
+        try (TranslationService service = new TranslationService(request -> {
+            providerCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("こんにちは");
+        }, config(), writeUnavailable, true)) {
+            TranslationResult first = service.translate(request("hello", EN, JA)).join();
+            TranslationResult second = service.translate(request("hello", EN, JA)).join();
+            assertEquals("こんにちは", first.text());
+            assertEquals(TranslationResult.Status.TRANSLATED, first.status());
+            assertEquals("hello", second.text());
+            assertEquals(TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE, second.status());
+            assertEquals(1, providerCalls.get());
+        }
+    }
+
+    @Test
     void skipsCacheForBodiesLongerThanConfiguredCodePointLimit() {
         AtomicInteger calls = new AtomicInteger();
         TranslationService.Config shortCache = new TranslationService.Config(32, 3, Duration.ofMinutes(5),
@@ -131,6 +177,34 @@ class TranslationServiceTest {
             service.translate(request("four", EN, JA)).join();
             service.translate(request("four", EN, JA)).join();
             assertEquals(2, calls.get(), "long messages are translated but are not retained in the cache");
+        }
+    }
+
+    @Test
+    void cacheDatabaseIsNotTouchedForLongMessagesOutsideTheCacheLimit() {
+        AtomicInteger cacheReads = new AtomicInteger();
+        AtomicInteger providerCalls = new AtomicInteger();
+        TranslationCache unavailable = new TranslationCache() {
+            @Override public Entry get(Key key) {
+                cacheReads.incrementAndGet();
+                throw new IllegalStateException("database offline");
+            }
+            @Override public void put(Key key, String translatedText, long storedAtMillis) {
+                fail("non-cacheable messages must not be written");
+            }
+            @Override public void remove(Key key) { }
+        };
+        TranslationService.Config shortCache = new TranslationService.Config(0, 3, Duration.ofMinutes(5),
+                Duration.ofSeconds(1), 1, 8, 1, 0, 5, Duration.ofSeconds(1));
+        try (TranslationService service = new TranslationService(request -> {
+            providerCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("訳文");
+        }, shortCache, unavailable, true)) {
+            TranslationResult result = service.translate(request("long message", EN, JA)).join();
+            assertEquals("訳文", result.text());
+            assertEquals(0, cacheReads.get());
+            assertEquals(1, providerCalls.get());
+            assertTrue(service.isCacheAvailable());
         }
     }
 

@@ -4,7 +4,7 @@
 
 Standalone uses `LunaBridge-Paper -> Bukkit ServicesManager -> LunaChat-Paper`.
 Network mode uses `LunaBridge-Velocity -> LunaChatApiProvider -> LunaChat-Velocity`
-and authenticated `lunachat:network_v16` frames between Velocity and every Paper.
+and authenticated `lunachat:network_v17` frames between Velocity and every Paper.
 A Paper configured as `network_edge` deliberately lacks observe/publish
 capabilities, so a standalone bridge cannot start there.
 
@@ -43,7 +43,7 @@ observers continue to receive the same message without needing to understand the
 
 API 1.4 adds `updateExternalTranslationDemand(integrationId, targetsByChannel)`.
 Bridge consumers declare target languages for their mapped stable channel IDs.
-LunaChat sends the aggregated demand to Paper over authenticated wire 16. The
+LunaChat sends the aggregated demand to Paper over authenticated wire 17. The
 map is replaced per integration ID; sending an empty map removes that
 integration's demand. Older integrations can keep relaying accepted messages
 without supplying this optional signal.

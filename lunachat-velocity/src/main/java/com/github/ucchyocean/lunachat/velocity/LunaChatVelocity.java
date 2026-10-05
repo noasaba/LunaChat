@@ -38,6 +38,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
     public static final MinecraftChannelIdentifier CHANNEL = MinecraftChannelIdentifier.create(
             "lunachat", "network_v" + NetworkProtocol.VERSION);
     private static final java.util.List<MinecraftChannelIdentifier> PREVIOUS_CHANNELS = java.util.List.of(
+            MinecraftChannelIdentifier.create("lunachat", "network_v16"),
             MinecraftChannelIdentifier.create("lunachat", "network_v15"),
             MinecraftChannelIdentifier.create("lunachat", "network_v14"),
             MinecraftChannelIdentifier.create("lunachat", "network_v13"),
@@ -48,6 +49,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
     private final Logger logger;
     private final Path dataDirectory;
     private volatile VelocityNetworkAuthority authority;
+    private volatile VelocityTranslationRuntime translationRuntime;
     private volatile ScheduledTask networkTask;
     private volatile PresenceVisibilityProvider presenceVisibilityProvider;
     private volatile SVSyncVisibilityIntegration svsyncVisibility;
@@ -71,12 +73,14 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         try {
             Properties config = loadConfig();
             byte[] secret = resolveSecret(config);
+            translationRuntime = VelocityTranslationRuntime.load(dataDirectory, logger);
             int pending = VelocityNetworkConfig.bounded(config, "maxPending", 256);
             int receipts = VelocityNetworkConfig.bounded(config, "receiptCapacity", 4096);
             proxy.getChannelRegistrar().register(CHANNEL);
             PREVIOUS_CHANNELS.forEach(proxy.getChannelRegistrar()::register);
             AuthorityChannelStore store = new AuthorityChannelStore(dataDirectory);
-            authority = new VelocityNetworkAuthority(proxy, logger, CHANNEL, store, secret, pending, receipts);
+            authority = new VelocityNetworkAuthority(proxy, logger, CHANNEL, store, secret, pending, receipts,
+                    translationRuntime);
             svsyncVisibility = SVSyncVisibilityIntegration.connect(proxy, logger, this::queueVisibilityChange).orElse(null);
             if (svsyncVisibility != null) presenceVisibilityProvider = player -> svsyncVisibility.visibility(player.getUniqueId());
             authority.setPresenceVisibilityProvider(presenceVisibilityProvider);
@@ -86,7 +90,12 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
                     authority.runtime().apiVersion(), NetworkProtocol.VERSION);
         } catch (Exception failure) {
             logger.error("LunaChat authority failed closed during initialization", failure);
+            VelocityNetworkAuthority partiallyStarted = authority;
             authority = null;
+            if (partiallyStarted != null) partiallyStarted.close();
+            VelocityTranslationRuntime translation = translationRuntime;
+            translationRuntime = null;
+            if (translation != null) translation.close();
         }
     }
 
@@ -95,7 +104,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         if (PREVIOUS_CHANNELS.contains(event.getIdentifier())) {
             event.setResult(PluginMessageEvent.ForwardResult.handled());
             if (oldWireWarningLogged.compareAndSet(false, true)) {
-                logger.warn("Rejected older LunaChat backend wire; wire 16 is required. Upgrade Paper and Velocity together.");
+                logger.warn("Rejected older LunaChat backend wire; wire 17 is required. Upgrade Paper and Velocity together.");
             }
             return;
         }
@@ -205,6 +214,9 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         networkTask = null;
         if (task != null) task.cancel();
         if (current != null) current.close();
+        VelocityTranslationRuntime translation = translationRuntime;
+        translationRuntime = null;
+        if (translation != null) translation.close();
         SVSyncVisibilityIntegration visibility = svsyncVisibility;
         svsyncVisibility = null;
         if (visibility != null) visibility.close();

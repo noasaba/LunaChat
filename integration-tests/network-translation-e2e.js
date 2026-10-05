@@ -13,6 +13,7 @@ const dirtyPreferences = new Map([
   [receiverName, new Set()],
   [senderName, new Set()]
 ]);
+const dirtyPhrases = [];
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -123,6 +124,23 @@ async function cleanupPreferences() {
   }
 }
 
+async function cleanupPhrases() {
+  const sender = clients.find((candidate) => candidate._lcUsername === senderName
+    && candidate._lcConnected && !candidate._lcExpectedEnd && !candidate._lcFailure);
+  if (!sender) return;
+  for (const phrase of dirtyPhrases) {
+    const cursor = received.get(senderName).length;
+    sender.chat(`/lunachat translation phrase remove en ja ${phrase}`);
+    try {
+      await waitFor(senderName, cursor,
+        (entry) => entry.raw.includes('定型訳を削除しました') || entry.raw.includes('一致する定型訳がありません'),
+        'phrase cleanup', 5000);
+    } catch (failure) {
+      console.warn(`CLEANUP_WARNING phrase: ${failure.message}`);
+    }
+  }
+}
+
 function collectOpenUrls(value, urls = []) {
   if (typeof value === 'string') {
     const trimmed = value.trim();
@@ -188,6 +206,16 @@ async function main() {
     (entry) => entry.raw.includes('翻訳先言語を en に設定しました'),
     'English locale confirmation');
 
+  for (const [sourceText, translation] of [
+    ['hello', 'こんにちは'], [urlPhrase, `こちら ${url}`]
+  ]) {
+    const commandCursor = received.get(senderName).length;
+    dirtyPhrases.push(sourceText);
+    sender.chat(`/lunachat translation phrase add en ja ${sourceText} -- ${translation}`);
+    await waitFor(senderName, commandCursor,
+      (entry) => entry.raw.includes('定型訳を登録しました'), `shared phrase registration (${sourceText})`);
+  }
+
   if (process.env.MC_E2E_FORCE_FAILURE_AFTER_PREFERENCES === '1') {
     throw new Error('intentional failpoint after changing translation preferences');
   }
@@ -244,6 +272,7 @@ main().catch((error) => {
   console.error(`E2E_FAILURE ${error.stack || error}`);
   process.exitCode = 1;
 }).finally(async () => {
+  await cleanupPhrases();
   await cleanupPreferences();
   await sleep(250);
   clients.forEach((client) => {

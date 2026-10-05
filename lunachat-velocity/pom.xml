@@ -16,6 +16,7 @@
   <dependencies>
     <dependency><groupId>com.github.ucchyocean</groupId><artifactId>lunachat-api</artifactId></dependency>
     <dependency><groupId>com.github.ucchyocean</groupId><artifactId>lunachat-core</artifactId></dependency>
+    <dependency><groupId>com.github.ucchyocean</groupId><artifactId>lunachat-translation</artifactId></dependency>
     <dependency><groupId>com.velocitypowered</groupId><artifactId>velocity-api</artifactId><version>4.1.0-SNAPSHOT</version><scope>provided</scope></dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId></dependency>
   </dependencies>

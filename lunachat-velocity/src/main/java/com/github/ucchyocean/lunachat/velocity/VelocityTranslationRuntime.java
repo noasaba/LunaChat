@@ -1,0 +1,318 @@
+package com.github.ucchyocean.lunachat.velocity;
+
+import com.github.ucchyocean.lc3.integration.MySqlTranslationCache;
+import com.github.ucchyocean.lc3.integration.SqliteTranslationCache;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import com.github.ucchyocean.lunachat.core.translation.TranslationCache;
+import com.github.ucchyocean.lunachat.core.translation.TranslationProfile;
+import com.github.ucchyocean.lunachat.core.translation.TranslationProvider;
+import com.github.ucchyocean.lunachat.core.translation.TranslationRequest;
+import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
+import com.github.ucchyocean.lunachat.core.translation.TranslationService;
+import com.github.ucchyocean.lunachat.integration.translation.provider.DeepLTranslationProvider;
+import com.github.ucchyocean.lunachat.integration.translation.provider.GeminiTranslationProvider;
+import com.github.ucchyocean.lunachat.integration.translation.provider.GoogleCloudTranslationProvider;
+import com.github.ucchyocean.lunachat.integration.translation.provider.OpenAiCompatibleTranslationProvider;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import org.slf4j.Logger;
+
+/** Velocity-owned provider, admission-control, and persistent-cache lifecycle. */
+final class VelocityTranslationRuntime implements AutoCloseable {
+    private final Config config;
+    private final TranslationProfile profile;
+    private final TranslationService service;
+    private final String status;
+
+    private record Config(boolean enabled, String provider, String model, String keyEnvironment,
+            String baseUrl, String compatibleKeyEnvironment, String outputTokenParameter,
+            List<LanguageTag> allowedLanguages, String storage, Path sqlitePath,
+            String jdbcUrl, String username, String passwordEnvironment, String tableName,
+            int poolSize, int timeoutMillis, int cacheTextLimit, int cacheDays,
+            int threads, int queueCapacity, int maximumConcurrent, int requestsPerMinute,
+            int maximumOutputTokens, int maximumMessageLength) {}
+
+    private VelocityTranslationRuntime(Config config, TranslationProfile profile,
+            TranslationService service, String status) {
+        this.config = config;
+        this.profile = profile;
+        this.service = service;
+        this.status = status;
+    }
+
+    static VelocityTranslationRuntime load(Path directory, Logger logger) {
+        Properties values;
+        try {
+            values = VelocityTranslationConfig.load(directory);
+        } catch (IOException failure) {
+            logger.warn("LunaChat translation config unavailable; network translation is disabled: "
+                    + failure.getMessage());
+            return unavailable("config unavailable");
+        }
+
+        Config config;
+        try {
+            config = parse(values, directory);
+        } catch (IllegalArgumentException invalid) {
+            logger.warn("LunaChat translation config is invalid; network translation is disabled: "
+                    + invalid.getMessage());
+            return unavailable("invalid config");
+        }
+        if (!config.enabled()) return new VelocityTranslationRuntime(config, null, null, "disabled");
+
+        TranslationProvider provider;
+        TranslationCache cache = null;
+        String model = config.model();
+        try {
+            String key = env(config.keyEnvironment());
+            String compatibleKey = env(config.compatibleKeyEnvironment());
+            if (requiresCredential(config.provider()) && key.isBlank()) {
+                return new VelocityTranslationRuntime(config, null, null,
+                        "enabled; credential missing (" + config.keyEnvironment() + ")");
+            }
+            Duration timeout = Duration.ofMillis(config.timeoutMillis());
+            HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build();
+            provider = switch (config.provider()) {
+                case "deepl" -> {
+                    boolean free = key.endsWith(":fx");
+                    model = free ? "deepl-free" : "deepl-pro";
+                    yield new DeepLTranslationProvider(client, key, free, timeout);
+                }
+                case "google", "google-cloud" -> {
+                    model = "cloud-translation-v2";
+                    yield new GoogleCloudTranslationProvider(client, key, timeout);
+                }
+                case "openai" -> OpenAiCompatibleTranslationProvider.openAi(client, key,
+                        config.model(), timeout, config.maximumOutputTokens());
+                case "gemini" -> new GeminiTranslationProvider(client, key, config.model(), timeout);
+                case "deepseek" -> OpenAiCompatibleTranslationProvider.deepSeek(client, key,
+                        config.model(), timeout, config.maximumOutputTokens());
+                case "ollama" -> OpenAiCompatibleTranslationProvider.ollama(client,
+                        config.baseUrl(), config.model(), timeout, config.maximumOutputTokens());
+                case "openai-compatible" -> new OpenAiCompatibleTranslationProvider(client,
+                        URI.create(config.baseUrl()), compatibleKey, config.model(), Map.of(), timeout,
+                        config.maximumOutputTokens(), config.outputTokenParameter());
+                default -> throw new IllegalArgumentException("unsupported provider");
+            };
+            TranslationProvider selectedProvider = provider;
+            provider = request -> selectedProvider.translate(request).thenApply(translated -> {
+                if (translated == null || translated.codePointCount(0, translated.length()) > 4096) {
+                    throw new IllegalStateException("translation provider returned text outside the wire limit");
+                }
+                return translated;
+            });
+
+            cache = switch (config.storage()) {
+                case "sqlite" -> new SqliteTranslationCache(config.sqlitePath().toFile(), 0,
+                        config.timeoutMillis());
+                case "mysql", "mariadb" -> {
+                    String password = env(config.passwordEnvironment());
+                    if (password.isBlank()) throw new IllegalArgumentException(
+                            "database credential missing (" + config.passwordEnvironment() + ")");
+                    yield new MySqlTranslationCache(config.jdbcUrl(), config.username(), password,
+                            config.tableName(), 0, config.poolSize(), config.timeoutMillis());
+                }
+                default -> throw new IllegalArgumentException("unsupported translation cache storage");
+            };
+            int cacheTtlDays = config.cacheDays();
+            Duration cacheTtl = cacheTtlDays == -1 ? Duration.ZERO : Duration.ofDays(cacheTtlDays);
+            TranslationService.Config serviceConfig = new TranslationService.Config(0,
+                    config.cacheTextLimit(), cacheTtl, timeout, config.threads(), config.queueCapacity(),
+                    config.maximumConcurrent(), config.requestsPerMinute(), 5, Duration.ofSeconds(30));
+            TranslationService service = new TranslationService(provider, serviceConfig, cache, true);
+            String promptVersion = "gemini".equals(config.provider())
+                    ? "lunachat-gemini-translation-v2" : "lunachat-translation-v1";
+            String namespace = ("ollama".equals(config.provider()) || "openai-compatible".equals(config.provider()))
+                    ? endpointCacheNamespace(config.baseUrl()) : "";
+            TranslationProfile profile = new TranslationProfile(config.provider(), model, promptVersion, namespace);
+            logger.info("LunaChat Velocity translation ready: provider=" + config.provider()
+                    + ", model=" + model + ", cache=" + config.storage()
+                    + ", cacheTtlDays=" + config.cacheDays() + ", allowedLanguages="
+                    + config.allowedLanguages().stream().map(LanguageTag::value).toList()
+                    + ", requestsPerMinute=" + config.requestsPerMinute());
+            return new VelocityTranslationRuntime(config, profile, service,
+                    "ready; provider=" + config.provider() + ", model=" + model + ", cache=" + config.storage());
+        } catch (Exception failure) {
+            if (cache != null) try { cache.close(); } catch (RuntimeException ignored) {}
+            String reason = failure instanceof IllegalArgumentException ? failure.getMessage()
+                    : failure.getClass().getSimpleName();
+            logger.warn("LunaChat Velocity translation failed closed: " + reason
+                    + "; translation requests will return original text.");
+            return new VelocityTranslationRuntime(config, null, null, "unavailable; " + reason);
+        }
+    }
+
+    static VelocityTranslationRuntime disabled() { return unavailable("disabled"); }
+
+    private static VelocityTranslationRuntime unavailable(String status) {
+        Config config = new Config(false, "disabled", "", "", "", "", "max_tokens",
+                List.of(), "sqlite", null, "", "", "", "translation_cache", 1,
+                2_000, 128, 30, 2, 128, 4, 30, 512, 512);
+        return new VelocityTranslationRuntime(config, null, null, status);
+    }
+
+    private static Config parse(Properties p, Path directory) {
+        boolean enabled = bool(p, "enabled", false);
+        String provider = text(p, "provider", "gemini").toLowerCase(Locale.ROOT);
+        if (!List.of("deepl", "google", "google-cloud", "openai", "gemini", "deepseek",
+                "ollama", "openai-compatible").contains(provider)) {
+            throw new IllegalArgumentException("unsupported provider " + provider);
+        }
+        String defaultModel = switch (provider) {
+            case "openai" -> "gpt-4o-mini";
+            case "gemini" -> "gemini-2.5-flash";
+            case "deepseek" -> "deepseek-chat";
+            default -> "";
+        };
+        String providerModel = text(p, "providers." + provider + ".model", "");
+        String configuredModel = providerModel.isBlank() ? text(p, "model", defaultModel) : providerModel;
+        List<LanguageTag> allowed = java.util.Arrays.stream(text(p, "allowed-languages", "en,ja").split(","))
+                .map(String::strip).filter(value -> !value.isEmpty())
+                .map(value -> LanguageTag.parse(value).orElseThrow(() ->
+                        new IllegalArgumentException("invalid allowed language " + value))).distinct().toList();
+        if (enabled && allowed.isEmpty()) throw new IllegalArgumentException("allowed-languages is empty");
+        int cacheDays = integer(p, "cache.expire-after-days", -1, -1, 36500);
+        if (cacheDays == 0) throw new IllegalArgumentException("cache.expire-after-days must be -1 or between 1 and 36500");
+        Path sqliteFile = Path.of(text(p, "cache.sqlite.file", "translation-cache.db"));
+        if (sqliteFile.isAbsolute() || sqliteFile.normalize().startsWith("..")) {
+            throw new IllegalArgumentException("cache.sqlite.file must stay inside the Velocity data directory");
+        }
+        return new Config(enabled, provider, configuredModel,
+                text(p, "providers." + provider + ".key-env", switch (provider) {
+                    case "deepl" -> "LUNACHAT_TRANSLATION_DEEPL_API_KEY";
+                    case "google", "google-cloud" -> "LUNACHAT_TRANSLATION_GOOGLE_API_KEY";
+                    case "openai" -> "LUNACHAT_TRANSLATION_OPENAI_API_KEY";
+                    case "gemini" -> "LUNACHAT_TRANSLATION_GEMINI_API_KEY";
+                    case "deepseek" -> "LUNACHAT_TRANSLATION_DEEPSEEK_API_KEY";
+                    default -> "";
+                }), text(p, "providers." + provider + ".base-url", ""),
+                text(p, "providers.openai-compatible.key-env", "LUNACHAT_TRANSLATION_COMPATIBLE_API_KEY"),
+                text(p, "providers.openai-compatible.output-token-parameter", "max_tokens"),
+                allowed, text(p, "cache.storage", "sqlite").toLowerCase(Locale.ROOT),
+                directory.resolve(text(p, "cache.sqlite.file", "translation-cache.db")),
+                text(p, "cache.mysql.jdbc-url", ""), text(p, "cache.mysql.username", ""),
+                text(p, "cache.mysql.password-env", "LUNACHAT_TRANSLATION_DB_PASSWORD"),
+                text(p, "cache.mysql.table", "translation_cache"),
+                integer(p, "cache.mysql.pool-size", 4, 1, 64),
+                integer(p, "timeout-ms", 2500, 100, 5000),
+                integer(p, "cache.maximum-text-length", 128, 1, 4096), cacheDays,
+                integer(p, "executor.threads", 2, 1, 32),
+                integer(p, "executor.queue-capacity", 128, 1, 10000),
+                integer(p, "executor.maximum-concurrent", 4, 1, 64),
+                integer(p, "limits.requests-per-minute", 30, 0, 100000),
+                integer(p, "maximum-output-tokens", 512, 1, 8192),
+                integer(p, "maximum-message-length", 512, 1, 4096));
+    }
+
+    private static boolean requiresCredential(String provider) {
+        return List.of("deepl", "google", "google-cloud", "openai", "gemini", "deepseek").contains(provider);
+    }
+
+    private static String env(String name) {
+        if (name == null || name.isBlank()) return "";
+        return System.getenv(name.strip()) == null ? "" : System.getenv(name.strip()).strip();
+    }
+
+    private static String text(Properties values, String key, String fallback) {
+        return values.getProperty(key, fallback).strip();
+    }
+
+    private static boolean bool(Properties values, String key, boolean fallback) {
+        String value = values.getProperty(key);
+        if (value == null) return fallback;
+        if ("true".equalsIgnoreCase(value.strip())) return true;
+        if ("false".equalsIgnoreCase(value.strip())) return false;
+        throw new IllegalArgumentException("invalid boolean for " + key);
+    }
+
+    private static int integer(Properties values, String key, int fallback, int minimum, int maximum) {
+        int parsed;
+        try { parsed = Integer.parseInt(values.getProperty(key, Integer.toString(fallback)).strip()); }
+        catch (RuntimeException invalid) { throw new IllegalArgumentException("invalid integer for " + key, invalid); }
+        if (parsed < minimum || parsed > maximum) throw new IllegalArgumentException(key + " is outside bounds");
+        return parsed;
+    }
+
+    private static String endpointCacheNamespace(String endpoint) {
+        try {
+            URI uri = URI.create(endpoint.strip()).normalize();
+            String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+            String host = uri.getHost().toLowerCase(Locale.ROOT);
+            int port = uri.getPort();
+            if (("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80)) port = -1;
+            String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
+            while (path.length() > 1 && path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            List<String> safeQuery = new java.util.ArrayList<>();
+            String query = uri.getRawQuery();
+            if (query != null) for (String parameter : query.split("&")) {
+                String[] pair = parameter.split("=", 2);
+                String name = java.net.URLDecoder.decode(pair[0], StandardCharsets.UTF_8)
+                        .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                if (name.contains("key") || name.contains("token") || name.contains("secret")
+                        || name.contains("password") || name.contains("credential")
+                        || name.contains("signature") || name.contains("auth")) continue;
+                safeQuery.add(parameter);
+            }
+            java.util.Collections.sort(safeQuery);
+            String identity = scheme + "://" + host + (port < 0 ? "" : ":" + port) + path
+                    + (safeQuery.isEmpty() ? "" : "?" + String.join("&", safeQuery));
+            return "endpoint-sha256-" + HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8)));
+        } catch (IllegalArgumentException invalid) {
+            return "endpoint-unavailable";
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is not available", impossible);
+        }
+    }
+
+    boolean enabled() { return config.enabled(); }
+    int maximumMessageLength() { return config.maximumMessageLength(); }
+    LanguageTag resolveAllowedLanguage(LanguageTag language) {
+        if (language == null) return null;
+        return config.allowedLanguages().stream().filter(allowed -> sameLanguage(allowed, language))
+                .findFirst().orElse(null);
+    }
+    TranslationResult.Status unavailableStatus() {
+        return status.startsWith("unavailable") ? TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE
+                : TranslationResult.Status.FALLBACK_CLOSED;
+    }
+    CompletableFuture<TranslationResult> translate(TranslationRequest request) {
+        if (service == null) return CompletableFuture.completedFuture(
+                TranslationResult.original(request.text(), unavailableStatus()));
+        return service.translate(request);
+    }
+    CompletableFuture<TranslationResult> translate(String text, LanguageTag source, LanguageTag target) {
+        if (profile == null || source == null || target == null) return CompletableFuture.completedFuture(
+                TranslationResult.original(text, unavailableStatus()));
+        return translate(new TranslationRequest(text, source, target, profile));
+    }
+    String status() {
+        if (service != null && !service.isCacheAvailable()) return "cache unavailable; provider calls blocked";
+        String languages = config.allowedLanguages().stream().map(LanguageTag::value).toList().toString();
+        return status + ", allowedLanguages=" + languages + ", maximumMessageLength="
+                + config.maximumMessageLength() + ", requestsPerMinute=" + config.requestsPerMinute();
+    }
+    @Override public void close() { if (service != null) service.close(); }
+
+    private static boolean sameLanguage(LanguageTag first, LanguageTag second) {
+        Locale a = Locale.forLanguageTag(first.value());
+        Locale b = Locale.forLanguageTag(second.value());
+        return a.getLanguage().equalsIgnoreCase(b.getLanguage())
+                && (a.getScript().isEmpty() || b.getScript().isEmpty()
+                        || a.getScript().equalsIgnoreCase(b.getScript()));
+    }
+}

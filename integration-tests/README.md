@@ -68,16 +68,21 @@ binds no additional service ports; it only connects to Velocity.
 
 `network-translation-e2e.js` checks per-player language/enable settings across two Paper edges,
 translated and fallback delivery exactly once, gray original text, and the exact click targets of
-URLs in both translated and original text. It resets the synthetic players' translation
-preferences when the run succeeds. It sends two offline-mode test clients and therefore requires an
-isolated loopback-only stack with no existing players online; the script enforces both conditions
-and requires the explicit `MC_E2E_ALLOW_EMPTY_LOOPBACK=1` opt-in.
+URLs in both translated and original text. It registers and removes two shared Velocity phrasebook
+entries through the in-game admin command, so no provider API key or paid request is needed. The
+synthetic players need the `lunachat-admin.translation` permission for those commands. It resets
+their translation preferences and removes the phrase entries in `finally` after both success and
+failure. It sends two offline-mode test clients and therefore requires an isolated loopback-only
+stack with no existing players online; the script enforces both conditions and requires the
+explicit `MC_E2E_ALLOW_EMPTY_LOOPBACK=1` opt-in.
 Any changed preferences are also reset in `finally` if an assertion fails. Set
 `MC_E2E_FORCE_FAILURE_AFTER_PREFERENCES=1` to intentionally fail after preference changes and
 verify that cleanup path; the process should exit nonzero after logging the reset confirmations.
 
-Provide exact `hello` and `Visit https://example.org/?x=1&a=2&b=3#abc` phrase mappings so this
-protocol/rendering test does not require an external translation API or credentials:
+Install matching wire-17 LunaChat Paper and Velocity JARs, enable network translation in Velocity's
+`translation.properties`, and grant the two test users `lunachat-admin.translation`. The script
+temporarily creates exact `hello` and `Visit https://example.org/?x=1&a=2&b=3#abc` phrase mappings,
+so this protocol/rendering test does not require an external translation API or credentials:
 
 ```sh
 NODE_PATH=/path/to/minecraft-protocol/node_modules \

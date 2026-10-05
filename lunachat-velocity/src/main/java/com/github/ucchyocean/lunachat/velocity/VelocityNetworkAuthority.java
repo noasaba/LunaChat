@@ -20,6 +20,11 @@ import com.github.ucchyocean.lunachat.core.network.PresenceCodec;
 import com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec;
 import com.github.ucchyocean.lunachat.core.network.NetworkProtocol;
 import com.github.ucchyocean.lunachat.core.network.ExternalTranslationDemandCodec;
+import com.github.ucchyocean.lunachat.core.network.TranslationRpcCodec;
+import com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
+import com.github.ucchyocean.lunachat.api.SourceLanguageDetector;
 import com.github.ucchyocean.lunachat.api.RuntimeRole;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.proxy.ProxyServer;
@@ -59,6 +64,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final PresenceCodec presences = new PresenceCodec();
     private final PlayerPreferencesCodec playerPreferences = new PlayerPreferencesCodec();
     private final ExternalTranslationDemandCodec externalTranslationDemands = new ExternalTranslationDemandCodec();
+    private final TranslationRpcCodec translationRpc = new TranslationRpcCodec();
+    private final TranslationPhraseCodec translationPhrases = new TranslationPhraseCodec();
     private volatile PresenceVisibilityProvider presenceVisibilityProvider;
     private record PendingPrivate(String sourceNode, String targetNode, UUID target, Instant expires, int attempts) {}
     private final Map<UUID, PendingPrivate> privatePending = new ConcurrentHashMap<>();
@@ -133,10 +140,24 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final int pendingCapacity;
     private final int receiptCapacity;
     private final IntegrationRuntime runtime;
+    private final VelocityTranslationRuntime translationRuntime;
+    private final VelocityTranslationPhraseStore translationPhraseStore;
+    private record TranslationRequestKey(String node, UUID session, UUID request) {}
+    private final java.util.Set<TranslationRequestKey> pendingTranslationRequests = ConcurrentHashMap.newKeySet();
+    private static final int MAX_PENDING_TRANSLATION_REQUESTS = 512;
+    private final java.util.concurrent.Semaphore translationSlots =
+            new java.util.concurrent.Semaphore(MAX_PENDING_TRANSLATION_REQUESTS);
     private AutoCloseable externalTranslationDemandSubscription;
 
     VelocityNetworkAuthority(ProxyServer proxy, Logger logger, ChannelIdentifier channel,
             AuthorityChannelStore store, byte[] secret, int pendingCapacity, int receiptCapacity) throws IOException {
+        this(proxy, logger, channel, store, secret, pendingCapacity, receiptCapacity,
+                VelocityTranslationRuntime.disabled());
+    }
+
+    VelocityNetworkAuthority(ProxyServer proxy, Logger logger, ChannelIdentifier channel,
+            AuthorityChannelStore store, byte[] secret, int pendingCapacity, int receiptCapacity,
+            VelocityTranslationRuntime translationRuntime) throws IOException {
         this.proxy = proxy;
         this.logger = logger;
         this.channel = channel;
@@ -149,6 +170,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         this.playerPreferenceStore = new AuthorityPlayerPreferencesStore(store.directory());
         this.pendingCapacity = pendingCapacity;
         this.receiptCapacity = receiptCapacity;
+        this.translationRuntime = Objects.requireNonNull(translationRuntime);
+        this.translationPhraseStore = new VelocityTranslationPhraseStore(store.directory(), logger);
         directory.replace(store.snapshot());
         secure = new SecureFrameCodec(protocolVersion, secret, new ReplayWindow(receiptCapacity), Clock.systemUTC());
         proxy.getAllServers().forEach(server -> {
@@ -244,7 +267,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         return "LunaChat authority READY: channels=" + store.snapshot().size() + ", connectedBackends="
                 + sessions.size() + ", synchronizedBackends=" + synchronizedNodes.size() + ", synchronizedNodes="
                 + synchronizedNodes + ", unsynchronizedNodes=" + unsynchronizedNodes + ", revision="
-                + memberships.snapshot().revision();
+                + memberships.snapshot().revision() + ", translation=" + translationRuntime.status()
+                + ", translationPhrases=" + translationPhraseStore.list(0).total();
     }
     private void refreshAuthority() throws IOException {
         memberships.refreshCatalog(store.snapshot(), store.settings());
@@ -308,6 +332,11 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             } else if ((frame.type() == FrameType.PLAYER_PREFERENCES_GET
                     || frame.type() == FrameType.PLAYER_PREFERENCES_SET) && frame.logicalMessageId() != null) {
                 handlePlayerPreferences(sourceNode, frame);
+            } else if (frame.type() == FrameType.TRANSLATION_REQUEST && frame.logicalMessageId() != null) {
+                handleTranslationRequest(sourceNode, frame);
+            } else if (frame.type() == FrameType.TRANSLATION_PHRASE_REQUEST
+                    && frame.logicalMessageId() != null) {
+                handleTranslationPhraseRequest(sourceNode, frame);
             } else if (frame.type() == FrameType.PLAYER_PREFERENCES_ACK && frame.logicalMessageId() != null) {
                 handlePlayerPreferencesAck(sourceNode, frame);
             } else if (frame.type() == FrameType.CHANNEL_CREATE && frame.logicalMessageId() != null) {
@@ -405,6 +434,179 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             sessions.remove(sourceNode);
             logger.warn("Rejected LunaChat frame from {}: {}", sourceNode, rejected.getMessage());
         }
+    }
+
+    private void handleTranslationRequest(String sourceNode, SecureFrame frame) throws IOException {
+        TranslationRpcCodec.Request request = translationRpc.decodeRequest(frame.payload());
+        TranslationRequestKey key = new TranslationRequestKey(sourceNode, frame.sessionId(), frame.logicalMessageId());
+        if (!isCatalogSynchronized(sourceNode)) {
+            sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_CLOSED);
+            return;
+        }
+        if (!translationSlots.tryAcquire()) {
+            sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_OVERLOADED);
+            return;
+        }
+        if (!pendingTranslationRequests.add(key)) {
+            translationSlots.release();
+            sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_OVERLOADED);
+            return;
+        }
+
+        LanguageTag target = LanguageTag.parse(request.targetLanguage()).orElse(null);
+        if (request.recipient() != null) {
+            var player = proxy.getPlayer(request.recipient()).orElse(null);
+            if (player == null || !player.isActive() || !sourceNode.equals(currentServerName(player))) {
+                completeTranslationRequest(key, sourceNode, frame, request, null,
+                        TranslationResult.Status.FALLBACK_CLOSED);
+                return;
+            }
+            PlayerPreferencesCodec.Preferences preferences = playerPreferenceStore.get(request.recipient());
+            LanguageTag selected = preferences.translationLanguage() == null
+                    ? LanguageTag.parse(player.getEffectiveLocale().toLanguageTag()).orElse(null)
+                    : LanguageTag.parse(preferences.translationLanguage()).orElse(null);
+            selected = translationRuntime.resolveAllowedLanguage(selected);
+            if (!preferences.translationEnabled() || selected == null || target == null
+                    || !sameLanguage(selected, target)) {
+                completeTranslationRequest(key, sourceNode, frame, request, null,
+                        TranslationResult.Status.FALLBACK_CLOSED);
+                return;
+            }
+            target = selected;
+        } else {
+            com.github.ucchyocean.lunachat.api.ChannelId channelId;
+            try { channelId = new com.github.ucchyocean.lunachat.api.ChannelId(request.channelId()); }
+            catch (IllegalArgumentException invalid) {
+                completeTranslationRequest(key, sourceNode, frame, request, null,
+                        TranslationResult.Status.FALLBACK_CLOSED);
+                return;
+            }
+            target = translationRuntime.resolveAllowedLanguage(target);
+            if (target == null || !externalTranslationDemanded(channelId, target)) {
+                completeTranslationRequest(key, sourceNode, frame, request, null,
+                        TranslationResult.Status.FALLBACK_CLOSED);
+                return;
+            }
+        }
+        if (!translationRuntime.enabled()) {
+            completeTranslationRequest(key, sourceNode, frame, request, null,
+                    TranslationResult.Status.FALLBACK_CLOSED);
+            return;
+        }
+        if (request.text().codePointCount(0, request.text().length())
+                > translationRuntime.maximumMessageLength()) {
+            completeTranslationRequest(key, sourceNode, frame, request, null,
+                    TranslationResult.Status.FALLBACK_CLOSED);
+            return;
+        }
+        LanguageTag source = LanguageTag.parse(request.sourceLanguage()).orElseGet(() ->
+                SourceLanguageDetector.detect(request.text()).flatMap(LanguageTag::parse).orElse(null));
+        source = translationRuntime.resolveAllowedLanguage(source);
+        if (source == null) {
+            completeTranslationRequest(key, sourceNode, frame, request, null,
+                    TranslationResult.Status.FALLBACK_CLOSED);
+            return;
+        }
+        String phrase = translationPhraseStore.find(request.text(), source, target);
+        if (phrase != null) {
+            completeTranslationRequest(key, sourceNode, frame, request,
+                    TranslationResult.translated(phrase), null);
+            return;
+        }
+        LanguageTag resolvedTarget = target;
+        LanguageTag resolvedSource = source;
+        translationRuntime.translate(request.text(), resolvedSource, resolvedTarget)
+                .whenComplete((result, failure) -> {
+                    TranslationResult completed = failure == null && result != null ? result
+                            : TranslationResult.original(request.text(), TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
+                    if (!translationRequestStillValid(sourceNode, request, resolvedTarget)) {
+                        completed = TranslationResult.original(request.text(), TranslationResult.Status.FALLBACK_CLOSED);
+                    }
+                    completeTranslationRequest(key, sourceNode, frame, request, completed, null);
+                });
+    }
+
+    private void handleTranslationPhraseRequest(String sourceNode, SecureFrame frame) throws IOException {
+        TranslationPhraseCodec.Request request = translationPhrases.decodeRequest(frame.payload());
+        TranslationPhraseCodec.State response;
+        if (!isCatalogSynchronized(sourceNode)) {
+            response = new TranslationPhraseCodec.State("UNAVAILABLE", 0, List.of());
+        } else {
+            try {
+                response = switch (request.action()) {
+                    case LIST -> translationPhraseStore.list(request.offset());
+                    case ADD -> translationPhraseStore.add(request);
+                    case REMOVE -> translationPhraseStore.remove(request);
+                };
+            } catch (IOException unavailable) {
+                logger.warn("Could not persist shared translation phrasebook from node {}: {}",
+                        sourceNode, unavailable.getClass().getSimpleName());
+                response = new TranslationPhraseCodec.State("UNAVAILABLE", 0, List.of());
+            }
+        }
+        sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.TRANSLATION_PHRASE_STATE,
+                frame.logicalMessageId(), translationPhrases.encodeState(response), Instant.now().plusSeconds(15));
+    }
+
+    private boolean translationRequestStillValid(String sourceNode, TranslationRpcCodec.Request request,
+            LanguageTag expectedTarget) {
+        Session session = sessions.get(sourceNode);
+        if (session == null || !isCatalogSynchronized(sourceNode)) return false;
+        if (request.recipient() == null) {
+            var channelId = new com.github.ucchyocean.lunachat.api.ChannelId(request.channelId());
+            return externalTranslationDemanded(channelId, expectedTarget);
+        }
+        var player = proxy.getPlayer(request.recipient()).orElse(null);
+        if (player == null || !player.isActive() || !sourceNode.equals(currentServerName(player))) return false;
+        PlayerPreferencesCodec.Preferences preferences = playerPreferenceStore.get(request.recipient());
+        if (!preferences.translationEnabled()) return false;
+        LanguageTag selected = preferences.translationLanguage() == null
+                ? LanguageTag.parse(player.getEffectiveLocale().toLanguageTag()).orElse(null)
+                : LanguageTag.parse(preferences.translationLanguage()).orElse(null);
+        selected = translationRuntime.resolveAllowedLanguage(selected);
+        return selected != null && sameLanguage(selected, expectedTarget);
+    }
+
+    private void completeTranslationRequest(TranslationRequestKey key, String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, TranslationResult result, TranslationResult.Status fallback) {
+        if (pendingTranslationRequests.remove(key)) translationSlots.release();
+        TranslationResult response = result == null
+                ? TranslationResult.original(request.text(), fallback == null
+                        ? TranslationResult.Status.FALLBACK_CLOSED : fallback) : result;
+        Session current = sessions.get(sourceNode);
+        if (current == null || !current.id().equals(frame.sessionId()) || current.epoch() != frame.epoch()) return;
+        sendTranslationResult(sourceNode, frame, response.text(), response.status());
+    }
+
+    private void sendTranslationResult(String sourceNode, SecureFrame request, String text,
+            TranslationResult.Status status) {
+        try {
+            sendNow(sourceNode, request.sessionId(), request.epoch(), FrameType.TRANSLATION_RESULT,
+                    request.logicalMessageId(), translationRpc.encodeResult(new TranslationResult(text, status)),
+                    Instant.now().plusSeconds(10));
+        } catch (RuntimeException invalidResult) {
+            logger.warn("Could not encode LunaChat translation response for node {}: {}",
+                    sourceNode, invalidResult.getClass().getSimpleName());
+        }
+    }
+
+    private static String currentServerName(com.velocitypowered.api.proxy.Player player) {
+        return player.getCurrentServer().map(connection -> connection.getServerInfo().getName()).orElse("");
+    }
+
+    private static boolean sameLanguage(LanguageTag first, LanguageTag second) {
+        java.util.Locale a = java.util.Locale.forLanguageTag(first.value());
+        java.util.Locale b = java.util.Locale.forLanguageTag(second.value());
+        return a.getLanguage().equalsIgnoreCase(b.getLanguage())
+                && (a.getScript().isEmpty() || b.getScript().isEmpty()
+                        || a.getScript().equalsIgnoreCase(b.getScript()));
+    }
+
+    private boolean externalTranslationDemanded(com.github.ucchyocean.lunachat.api.ChannelId channel,
+            LanguageTag target) {
+        return runtime.externalTranslationDemandSnapshot().getOrDefault(channel, Set.of()).stream()
+                .map(LanguageTag::parse).flatMap(Optional::stream)
+                .anyMatch(demand -> sameLanguage(demand, target));
     }
 
     private void handlePlayerPreferences(String sourceNode, SecureFrame frame) throws IOException {

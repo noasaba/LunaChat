@@ -11,17 +11,17 @@ import java.sql.SQLException;
 import java.sql.Statement;
 
 /** SQLite-backed cache local to one Paper server. */
-final class SqliteTranslationCache implements TranslationCache {
+public final class SqliteTranslationCache implements TranslationCache {
     private static final String COLUMNS = "source_text, source_language, target_language, provider, model, prompt_version";
     private final Connection connection;
     private final int maximumSize;
     private final int queryTimeoutSeconds;
 
-    SqliteTranslationCache(File file, int maximumSize) throws SQLException {
+    public SqliteTranslationCache(File file, int maximumSize) throws SQLException {
         this(file, maximumSize, 2000);
     }
 
-    SqliteTranslationCache(File file, int maximumSize, int operationTimeoutMillis) throws SQLException {
+    public SqliteTranslationCache(File file, int maximumSize, int operationTimeoutMillis) throws SQLException {
         if (maximumSize < 0) throw new IllegalArgumentException("maximumSize must be >= 0");
         if (operationTimeoutMillis < 1) throw new IllegalArgumentException("operationTimeoutMillis must be positive");
         File parent = file.getAbsoluteFile().getParentFile();

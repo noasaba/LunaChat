@@ -1,7 +1,7 @@
 # LCN2 network protocol
 
 LCN2 is an internal LunaChat protocol, independent of LunaBridge.
-Wire version 16 runs on `lunachat:network_v16` and has separate logical and secure
+Wire version 17 runs on `lunachat:network_v17` and has separate logical and secure
 frame identities.
 
 Each secure frame authenticates protocol, session UUID, startup epoch,
@@ -24,7 +24,9 @@ successful result to Paper.
 
 `MESSAGE` uses a versioned routed envelope containing the accepted message plus
 the source Minecraft locale snapshotted by the sending Paper. Velocity carries
-that locale unchanged; it performs no translation or provider work. `PRIVATE_REQUEST`
+that locale unchanged. In wire 17, Paper separately requests a bounded translation
+for each eligible local recipient; the authority revalidates current locale and
+saved preference before invoking its provider. `PRIVATE_REQUEST`
 and `PRIVATE_DELIVERY` also carry the snapshotted locale for remote `/tell` and
 `/reply`. Wire 9's payload additions were not compatible with wire 8. Wire 10
 adds authenticated player-preference GET/SET/STATE frames for UUID-based
@@ -136,3 +138,11 @@ to 30 seconds so a short synchronization window does not silently lose it.
 Velocity marks the registered plugin-message identifier handled before checking
 the source, then accepts only backend `ServerConnection` sources. This prevents
 the proxy from forwarding client-origin spoof messages.
+Wire 17 adds authenticated, bounded Paper-to-Velocity translation request/result
+frames. Requests identify the local recipient (or an external-translation channel),
+and Velocity rechecks the recipient's current backend, saved translation setting,
+effective locale, language allowlist, and external demand before calling a provider.
+Paper and Velocity must be upgraded together; wire 16 and older peers are rejected.
+Network-mode provider credentials, rate limits, and the SQLite/MariaDB/MySQL
+result cache now belong to the Velocity process. Standalone Paper translation is
+unchanged. See `velocity-translation-migration.md` before rollout.
