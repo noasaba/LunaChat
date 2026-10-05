@@ -52,7 +52,7 @@ Example minimum settings:
 ```properties
 enabled=true
 provider=gemini
-model=gemini-2.5-flash
+model=gemini-3.5-flash-lite
 allowed-languages=en,ja
 limits.requests-per-minute=30
 cache.storage=sqlite
@@ -72,6 +72,12 @@ username, table, and password environment-variable name in the config, with the
 password value supplied only to Velocity's environment.
 
 ## Migration behavior and safety
+
+Earlier generated `translation.properties` files may still select
+`gemini-2.5-flash`. If that model returns HTTP 404 for the configured key,
+change `model` to `gemini-3.5-flash-lite` (or another model explicitly enabled
+for that API key); model visibility in `models.list` alone does not guarantee
+generation access. Existing operator-selected models are never overwritten.
 
 - The old Paper provider settings are ignored for network-mode provider calls;
   remove the provider secrets from Paper's process environment after the cutover.

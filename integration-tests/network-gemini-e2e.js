@@ -128,6 +128,8 @@ async function main() {
   assert(process.env.MC_E2E_ALLOW_EMPTY_LOOPBACK === '1',
     'set MC_E2E_ALLOW_EMPTY_LOOPBACK=1 only for a disposable localhost test stack');
   assert(receiverName !== senderName, 'the two test usernames must differ');
+  assert(mc.supportedVersions.includes(version),
+    `minecraft-protocol does not support MC_VERSION=${version}; update the test client dependency first`);
   const status = await ping();
   assert(status.players.online === 0,
     `refusing to run with existing players online (${status.players.online}); this test logs in two offline clients`);

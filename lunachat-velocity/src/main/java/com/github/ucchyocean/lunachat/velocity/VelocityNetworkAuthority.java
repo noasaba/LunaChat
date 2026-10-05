@@ -575,6 +575,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                         ? TranslationResult.Status.FALLBACK_CLOSED : fallback) : result;
         Session current = sessions.get(sourceNode);
         if (current == null || !current.id().equals(frame.sessionId()) || current.epoch() != frame.epoch()) return;
+        translationRuntime.recordOutcome(response, logger);
         sendTranslationResult(sourceNode, frame, response.text(), response.status());
     }
 

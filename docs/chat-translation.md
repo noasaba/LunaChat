@@ -1,25 +1,32 @@
 # Optional chat translation
 
-LunaChat provides optional per-recipient translation on Paper. It is disabled
-by default. When disabled, LunaChat does not create a provider, HTTP client,
-translation executor, or cache. Translation is fail-open: provider errors,
-timeouts, rate limits, unsupported locales, and overload leave the original body
-visible.
+LunaChat provides optional per-recipient translation. In a Velocity network
+(`network_authority` + `network_edge`), Velocity owns the provider, persistent
+cache, language allowlist, rate limit, and executor. Paper's old
+`translation.*` provider settings do not enable network translation. Follow
+[`velocity-translation-migration.md`](velocity-translation-migration.md): set
+`enabled=true` in Velocity's `plugins/lunachat/translation.properties` and put
+the API key in the Velocity process environment. This is an easy-to-miss
+migration step; a disabled or unconfigured authority intentionally shows the
+original text. `/lcauthority status` reports readiness and recent outcomes.
+
+In standalone Paper mode, translation remains local to Paper and the Paper YAML
+settings below apply. Translation is fail-open: provider errors, timeouts, rate
+limits, unsupported locales, and overload leave the original body visible.
 
 ## Setup
 
-Set `translation.enabled: true` in each Paper `config.yml`, choose one provider,
-and configure its model/base URL as applicable. API credentials are read from
-the configured environment-variable name. They are never printed or included
-in provider error diagnostics. Startup warnings name a missing environment
-variable or provider setting; for example, they distinguish a missing API key
-from a missing compatible endpoint URL or model. The startup message
-`credentials present (not validated)` means only that the configured
-environment variable is non-empty; it does not validate the key or provider
-account. Runtime fallback warnings identify
-the provider, model, and fallback status at most once per minute per status.
-They never log the chat body, credential, or provider response body. For
-example, an OpenAI-compatible endpoint uses:
+For standalone Paper mode only, set `translation.enabled: true` in each Paper
+`config.yml`, choose one provider, and configure its model/base URL as
+applicable. API credentials are read from the configured environment-variable
+name. They are never printed or included in provider error diagnostics. Startup
+warnings name a missing environment variable or provider setting. A credential
+present message means only that the configured environment variable is
+non-empty; it does not validate the key or provider account. Runtime fallback
+warnings identify the provider, model, and fallback status at most once per
+minute per status. They never log chat content, credentials, or provider
+response bodies. For example, a standalone Paper OpenAI-compatible endpoint
+uses:
 
 ```yaml
 translation:
@@ -54,8 +61,9 @@ Available providers are `deepl`, `google`, `openai`, `gemini`, `deepseek`,
 `ollama`, and `openai-compatible`. OpenAI, DeepSeek, and Ollama share one
 OpenAI-compatible adapter. Ollama needs no API key. Google uses the Cloud
 Translation Basic v2 API-key REST endpoint; service-account OAuth is not part
-of this initial adapter. Gemini uses Google's `generateContent` API and reads
-`GEMINI_API_KEY` by default; its default model is `gemini-3.5-flash-lite`.
+of this initial adapter. Gemini uses Google's `generateContent` API. Its
+standalone Paper default model is `gemini-3.5-flash-lite`; the Velocity starter
+config also selects `gemini-3.5-flash-lite`.
 OpenAI chat-completion requests use `max_completion_tokens`, which supports
 current reasoning models; DeepSeek and Ollama use `max_tokens`. Generic
 OpenAI-compatible endpoints default to `max_tokens`; select
@@ -71,10 +79,11 @@ model default, bounds generated output based on input length, and rejects
 truncated or non-normal completions. Gemini requests plain-text output and
 defensively extracts the `translated_text` value if a model still returns that
 JSON wrapper; the changed prompt has its own cache version so old wrapped
-results are not reused. Configure keys in the service environment before
-starting Paper. Do not put keys in shared configuration or logs.
+results are not reused. Configure keys in the environment of the process that
+owns translation (Paper in standalone mode, Velocity in network mode). Do not
+put keys in shared configuration or logs.
 
-For a Gemini deployment, the relevant Paper configuration is:
+For standalone Paper mode, the relevant Gemini configuration is:
 
 ```yaml
 translation:
@@ -87,8 +96,10 @@ translation:
 ```
 
 `GEMINI_API_KEY` must be present in the environment inherited by **each Paper
-process** before it starts. Merely entering the environment-variable name in
-YAML does not configure the credential. If startup reports that provider
+process** before it starts. In Velocity network mode, instead set
+`providers.gemini.key-env` in Velocity's `translation.properties` and provide
+that variable to the **Velocity process only**. Merely entering the
+environment-variable name in config does not configure the credential. If startup reports that provider
 `gemini` is unavailable because `GEMINI_API_KEY` is not set or is empty,
 provider requests will not be sent; messages remain original except for any
 matching custom phrase mappings. A “credentials present (not validated)” startup
@@ -99,10 +110,11 @@ An opt-in adapter-level live API check is available for maintainers with a
 rotated test key. It makes one short request and verifies that a protected URL
 survives; normal builds skip it and make no external request. Set
 `GEMINI_API_KEY` in the Maven process environment and explicitly enable the
-request:
+request. Set `LUNACHAT_GEMINI_MODEL` to test the same model as the running
+Velocity provider:
 
 ```sh
-LUNACHAT_GEMINI_LIVE_TEST=1 mvn -o -pl lunachat-paper -am \
+LUNACHAT_GEMINI_LIVE_TEST=1 LUNACHAT_GEMINI_MODEL=gemini-3.5-flash-lite mvn -o -pl lunachat-paper -am \
   -Dtest=GeminiLiveApiIntegrationTest \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
@@ -130,8 +142,9 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   source language and as the target language for messages delivered to them.
   `/lc locale` shows the current choice and the configured allowed-language
   candidates. `/lc locale reset` returns to the current Minecraft client
-  locale. Only languages in `translation.allowed-languages` are accepted or
-  sent to a provider; if a client's source/target language is not allowed,
+  locale. Only languages in `translation.allowed-languages` (standalone) or
+  Velocity's `allowed-languages` (network mode) are accepted or sent to a
+  provider; if a client's source/target language is not allowed,
   translation is skipped. The defaults are English (`en`) and Japanese (`ja`).
   Common additional BCP-47 candidates are `ko`, `zh-Hans`, `zh-Hant`, `fr`,
   `de`, `es`, `pt-BR`, and `ru`; actual language support depends on the chosen
@@ -154,9 +167,10 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   demand through Integration API 1.4. Only demanded channels receive a Japanese
   variant, which travels with the accepted message to the Velocity authority.
   Older Bridge versions may read an existing variant, but do not register demand
-  and therefore do not trigger external provider calls. Translation uses the
-  same Paper cache, phrasebook, and request limiter,
-  and failure/rate-limit leaves the original intact. The feature is opt-in by
+  and therefore do not trigger external provider calls. Network mode uses the
+  shared Velocity cache, phrasebook, and network-wide request limiter; standalone
+  mode uses the Paper-local cache and limiter. Failures and rate limits leave
+  the original intact. The feature is opt-in by
   default to avoid unexpected provider charges.
 - A player may override the source language for one chat line with a supported
   locale prefix, for example `!en hello`. The prefix is removed before delivery
@@ -166,13 +180,16 @@ operation; direct REST adapters keep Velocity free of translation libraries.
 - Supported Minecraft locale mappings include `ja_jp`, `en_us`/`en_gb`,
   `ko_kr`, `zh_cn`/`zh_sg`, and `zh_tw`/`zh_hk`. Unsupported locales show the
   original. Same-language recipients do not invoke a provider.
-- Successful translations are stored in `plugins/LunaChat/translation-cache.db`
-  (SQLite by default). Set `translation.cache.storage: mysql` or `mariadb` to
-  use one shared MySQL-compatible database from all Paper backends; the bundled
+- Successful translations are stored in `plugins/lunachat/translation-cache.db`
+  (SQLite by default) on Velocity in network mode. Standalone Paper stores its
+  own cache in `plugins/LunaChat/translation-cache.db`. Set
+  `translation.cache.storage: mysql` or `mariadb` to use one shared
+  MySQL-compatible database from all Paper backends; the bundled
   MariaDB Connector/J driver supports both MariaDB and MySQL, and its bounded
   connection pool reuses connections. Keep the password in the environment
   variable named by `translation.cache.mysql.password-env`, not in YAML or the
-  JDBC URL. Remote databases should use TLS (for example, `sslMode=verify-full`)
+  JDBC URL; use `cache.mysql.password-env` in network mode. Remote databases
+  should use TLS (for example, `sslMode=verify-full`)
   and a database user scoped to this cache table. LunaChat creates the table
   and performs additive schema migration automatically. The configured DB user
   needs `CREATE`, `ALTER`, `SELECT`, `INSERT`, `UPDATE`, and `DELETE` for the
@@ -187,53 +204,60 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   prompt version. NFC, surrounding whitespace, and line endings are normalized;
   letter case, punctuation, and internal spaces are preserved. By default,
   entries are retranslated after one day from the successful translation;
-  `translation.cache.expire-after-days: -1` disables both age-based expiration
-  and capacity eviction for the memory and SQLite caches (the database can then
-  grow indefinitely). For finite retention, `maximum-size` also evicts the
-  oldest entries when full. Cache
-  reads and writes run off the server thread. A database initialization failure
-  falls back to memory for that Paper session; runtime cache I/O errors are
-  logged once and do not block translation delivery.
+  `translation.cache.expire-after-days: -1` in standalone mode, or
+  `cache.expire-after-days=-1` on Velocity, disables age-based expiration. In
+  network mode the in-memory result cache is disabled; SQLite/MySQL is the
+  shared persistent cache. In standalone mode, a finite `maximum-size` also
+  evicts the oldest in-memory/SQLite entries when full. Cache reads and writes
+  run off the server thread. Network mode stops further paid calls if its
+  required database becomes unavailable. Standalone mode can fall back to
+  memory for that Paper session if persistent cache initialization fails.
 - A successfully translated message is shown as `translated(original)`: the
   translation remains in the normal chat color, while the parentheses and
   original text are gray. If translation is skipped or falls back, only the
   original text is shown.
 - Only bodies up to `translation.cache.maximum-text-length` Unicode code points
-  (128 by default) are cached. Longer bodies are still translated but never
+  in standalone mode or `cache.maximum-text-length` in network mode (128 by
+  default) are cached. Longer bodies are still translated but never
   read from or written to the cache, which avoids accumulating unlikely exact
   matches when retention is unlimited.
-- `plugins/LunaChat/translation-phrases.yml` is an editable exact-phrase list
-  checked before both the cache and provider. Add `source`, `text`, `target`,
+- In standalone mode, `plugins/LunaChat/translation-phrases.yml` is an editable
+  exact-phrase list checked before both the cache and provider. In network mode,
+  phrase mappings are stored centrally by Velocity; import existing Paper YAML
+  files with `/lc translation phrase import` as described in the migration guide.
+  Add `source`, `text`, `target`,
   and `translation` rows there for common phrases (for example `en` / `hi` /
   `ja` / `こんにちは`) to avoid provider tokens entirely. Admins can also edit
   it in-game with `/lc translation phrase add <source> <target> <text...> --
   <translation...>`, `/lc translation phrase remove <source> <target> <text...>`,
   and `/lc translation phrase list [source] [target]` (permission:
   `lunachat-admin.translation`). Changes are saved immediately and take effect
-  on that Paper server without a restart. The file is local to each Paper
-  server, so run the command on each backend or distribute the same file to
-  all backends. Phrase matching is case-sensitive and normalized like the
-  provider cache. Phrase entries remain in YAML, not in the translation DB;
-  manual file edits take effect after `/lc reload`.
+  without a restart. In standalone mode the file remains local to each Paper
+  server, so run the command on each backend or distribute the same file to all
+  backends. Phrase matching is case-sensitive and normalized like the provider
+  cache. Phrase entries are not stored in the translation DB; standalone file
+  edits take effect after `/lc reload`.
 - A network administrator can enable translation for all players with
   `/lc admin translate all on` (`lunachat-admin.translation`). Velocity saves
   the change with player preferences and immediately pushes updated settings to
   online users across backends; saved offline users are updated as well. Locale
   and ignore preferences are preserved. Paper and Velocity must both use wire
-  14 for this operation.
-- Administrators can inspect the local Paper provider setup with
-  `/lc admin translate status` (`lunachat-admin.translation`). It reports the
-  selected provider/model and any missing setting or environment-variable name;
-  it never prints a credential or provider URL. Run it on each backend because
-  provider configuration and credentials are local to each Paper process. A
-  ready result means configuration is present, not that the remote API key has
-  been validated.
+  17 for this operation.
+- Administrators can inspect translation readiness with `/lcauthority status`
+  on Velocity. It reports the selected provider/model, cache status, and counts
+  by recent translation outcome without printing credentials or message text.
+  `/lc admin translate status` on a networked Paper server directs operators to
+  Velocity. In standalone mode it reports that Paper's local provider config
+  and environment credential are present; that does not validate the remote
+  API key.
 - No provider request is made when there are no recipients, all recipients
   share the source language, or all required translations are already cached or
   match the custom phrase file. Repeated recipient target locales share the
   same in-flight/cache result.
-- Defaults cap messages at 512 characters and use a 2-second end-to-end translation
-  deadline covering executor wait, cache access, and provider wait. Expiration returns
+- Defaults cap messages at 512 characters. Network mode uses a 4-second
+  Velocity deadline (Paper's RPC fallback is 5 seconds); standalone mode uses
+  its configured Paper timeout. The deadline covers executor wait, cache access,
+  and provider wait. Expiration returns
   the original message even if a cache driver does not stop immediately. There are
   four workers/concurrent requests and a 128-job translation queue. Bounded recipient and
   external-message queues preserve order while capacity remains. When a
@@ -244,28 +268,27 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   When the outbound translation-order queue is full, the message is published
   without translation immediately; it may overtake messages waiting for
   translation. Both cases warn instead of accumulating an unbounded backlog.
-  `translation.rate-limit.requests-per-minute`
-  defaults to 30 provider requests per minute on each Paper server (`0` disables
-  it). It counts cache misses after identical in-flight requests have been
+  `limits.requests-per-minute` in Velocity network mode defaults to 30 provider
+  requests per minute across the whole network (`0` disables it). Standalone
+  `translation.rate-limit.requests-per-minute` is per Paper server. The bucket
+  counts cache misses after identical in-flight requests have been
   coalesced; the token bucket permits a burst up to the configured limit. On
   exhaustion, the message is delivered in its original language without
   waiting or retrying. The short circuit breaker also protects provider costs.
-- The four HTTP adapters use asynchronous JDK HTTP; provider SDKs are not
-  loaded on Velocity. Source-language metadata was introduced in LCN wire v9
-  and remains part of the current wire protocol, including network private
-  messages. Upgrade Paper and Velocity together.
-- External/Discord messages remain untranslated unless the bridge calls
-  `messages().publishExternal(request, sourceLanguage)` with the mapping's
-  configured BCP-47 language (for example `ja`). The existing one-argument API
-  remains source- and binary-compatible; adapters can adopt the overload
-  independently. With the language overload, the source language is carried
-  through the authority/edge message path and each Paper translates for its own
-  local recipients. Cache and request limits are per Paper process, not global
-  across the network, so fan-out to multiple Paper servers can consume one
-  server-local quota on each backend. API acceptance does not wait for an
-  external provider translation to finish; rate-limited/provider-failed
-  recipients receive the original message, and LunaBridge should not retry an
-  accepted post to try to recover a translation.
+- The HTTP adapters use JDK HTTP. In network mode, provider SDKs/adapters run on
+  Velocity. Source-language metadata remains part of the current wire protocol.
+  Upgrade Paper and Velocity together (current network wire: 17).
+- In standalone mode, external/Discord messages need the bridge to call
+  `messages().publishExternal(request, sourceLanguage)` with a configured
+  language; otherwise source language may be unknown. In network mode, Velocity
+  detects common English/Japanese text when the Bridge omits a source language,
+  while an explicit language takes precedence. Unsupported or ambiguous text
+  stays original. Translation is performed through Velocity's shared provider,
+  cache, and network-wide rate limit; Paper still decides each local recipient
+  and renders their translated message. API acceptance does not wait for an
+  external provider translation to finish; provider failures and limits leave
+  the original visible, and LunaBridge should not retry an accepted post merely
+  to recover a translation.
 - Integration API `1.2.0` also exposes `SourceLanguageDetector.detect(text)`
   for bridges and future chat adapters that need local, reusable source
   language detection. It recognizes common English and Japanese text without
@@ -275,22 +298,23 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   provider tokens. The recognizer includes common informal English chat such
   as contractions and abbreviations; unsupported/ambiguous Latin text still
   remains unchanged rather than risking a wrong translation.
-- Integration API `1.3.0` adds
+- Integration API `1.4.0` adds
   `MessageGateway.observeAcceptedMessageContexts(Consumer<AcceptedMessageContext>)`.
   The immutable context carries the accepted message, source language, and
-  translated variants keyed by target BCP-47 language. LunaChat network wire 14
+  translated variants keyed by target BCP-47 language. LunaChat network wire 17
   transports variants from Paper through Velocity. LunaBridge
-  `0.3.0-beta.36` consumes them without making a second provider request; the
+  `0.3.0-beta.36` or newer consumes them without making a second provider request; the
   original `AcceptedMessage` observer remains compatible.
 - LunaBridge `0.3.0-beta.32` adds an optional
   `discord.channels.<channel-id>.source-language` mapping and passes it through
   `publishExternal(request, sourceLanguage)` on each attempt; the retry queue
-  retains that value. Earlier Bridge builds using only the one-argument API do
-  not provide source-language metadata, so Discord posts remain untranslated.
-  The overload is part of Integration API `1.1.0`; local source detection is
-  part of API `1.2.0`. When Bridge runs with API
-  `1.0.0`, it falls back to the one-argument API and logs a warning; the post
-  can still be accepted, but recipients see the original. The Bridge's
+  retains that value. The overload is part of Integration API `1.1.0`; the
+  reusable local source detector is part of API `1.2.0`. In Velocity network
+  mode, when Bridge uses the one-argument API, Velocity attempts common
+  English/Japanese detection; ambiguous or unsupported text remains original.
+  Standalone Paper mode needs explicit source-language metadata for external
+  translation. When Bridge runs with API `1.0.0`, it falls back to the
+  one-argument API and logs a warning. The Bridge's
   `external publish request` log records the configured language before method
   selection, so that line alone does not prove that API `1.1.0` was used.
   LunaChat's external idempotency receipts are in memory;

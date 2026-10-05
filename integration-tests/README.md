@@ -94,10 +94,15 @@ node integration-tests/network-translation-e2e.js
 
 The script defaults to Minecraft 26.2 and test usernames `LCProbeJa26` and `LCProbeEn26`;
 `MC_VERSION`, `MC_TRANSLATION_RECEIVER`, and `MC_TRANSLATION_SENDER` can override them.
+The installed `minecraft-protocol` package must list that version in
+`supportedVersions`; if it does not, update the client library before running.
+A protocol-version rejection is a test-client compatibility problem, not
+evidence of a LunaChat translation failure.
 
 To exercise the actual Gemini API, use `network-gemini-e2e.js` on the same isolated stack after
-setting `translation.provider: gemini` and making the configured API-key environment variable
-available to both Paper JVMs. The test sends one short synthetic English sentence, then verifies
+setting `provider=gemini`, `enabled=true`, and `providers.gemini.key-env` in Velocity's
+`plugins/lunachat/translation.properties`. Make the configured API-key environment variable
+available to the Velocity process (not Paper). The test sends one short synthetic English sentence, then verifies
 that the Japanese translation and gray original arrive exactly once. It refuses non-loopback hosts
 and online players, and it does not print or persist the API key. Its `finally` cleanup also restores
 changed preferences after assertion failures. `MC_E2E_FORCE_FAILURE_AFTER_PREFERENCES=1` exercises

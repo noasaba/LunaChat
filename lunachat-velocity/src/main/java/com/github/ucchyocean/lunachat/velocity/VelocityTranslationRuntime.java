@@ -28,6 +28,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
 import org.slf4j.Logger;
 
@@ -37,6 +40,12 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     private final TranslationProfile profile;
     private final TranslationService service;
     private final String status;
+    private final ConcurrentHashMap<TranslationResult.Status, LongAdder> observedOutcomes =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<TranslationResult.Status, AtomicLong> lastFallbackWarnings =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<TranslationResult.Status, LongAdder> suppressedFallbackWarnings =
+            new ConcurrentHashMap<>();
 
     private record Config(boolean enabled, String provider, String model, String keyEnvironment,
             String baseUrl, String compatibleKeyEnvironment, String outputTokenParameter,
@@ -72,7 +81,11 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                     + invalid.getMessage());
             return unavailable("invalid config");
         }
-        if (!config.enabled()) return new VelocityTranslationRuntime(config, null, null, "disabled");
+        if (!config.enabled()) {
+            logger.info("LunaChat Velocity translation is disabled (enabled=false in translation.properties); "
+                    + "messages will remain in their original language.");
+            return new VelocityTranslationRuntime(config, null, null, "disabled");
+        }
 
         TranslationProvider provider;
         TranslationCache cache = null;
@@ -81,6 +94,8 @@ final class VelocityTranslationRuntime implements AutoCloseable {
             String key = env(config.keyEnvironment());
             String compatibleKey = env(config.compatibleKeyEnvironment());
             if (requiresCredential(config.provider()) && key.isBlank()) {
+                logger.warn("LunaChat Velocity translation is enabled but {} is empty; "
+                        + "messages will remain in their original language.", config.keyEnvironment());
                 return new VelocityTranslationRuntime(config, null, null,
                         "enabled; credential missing (" + config.keyEnvironment() + ")");
             }
@@ -174,7 +189,7 @@ final class VelocityTranslationRuntime implements AutoCloseable {
         }
         String defaultModel = switch (provider) {
             case "openai" -> "gpt-4o-mini";
-            case "gemini" -> "gemini-2.5-flash";
+            case "gemini" -> "gemini-3.5-flash-lite";
             case "deepseek" -> "deepseek-chat";
             default -> "";
         };
@@ -208,7 +223,7 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                 text(p, "cache.mysql.password-env", "LUNACHAT_TRANSLATION_DB_PASSWORD"),
                 text(p, "cache.mysql.table", "translation_cache"),
                 integer(p, "cache.mysql.pool-size", 4, 1, 64),
-                integer(p, "timeout-ms", 2500, 100, 5000),
+                integer(p, "timeout-ms", 4000, 100, 5000),
                 integer(p, "cache.maximum-text-length", 128, 1, 4096), cacheDays,
                 integer(p, "executor.threads", 2, 1, 32),
                 integer(p, "executor.queue-capacity", 128, 1, 10000),
@@ -300,11 +315,41 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                 TranslationResult.original(text, unavailableStatus()));
         return translate(new TranslationRequest(text, source, target, profile));
     }
+    void recordOutcome(TranslationResult result, Logger logger) {
+        if (result == null) return;
+        TranslationResult.Status outcome = result.status();
+        observedOutcomes.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
+        if (!outcome.name().startsWith("FALLBACK_") || outcome == TranslationResult.Status.FALLBACK_CLOSED) return;
+
+        long now = System.nanoTime();
+        AtomicLong lastWarning = lastFallbackWarnings.computeIfAbsent(outcome, ignored -> new AtomicLong());
+        long previous = lastWarning.get();
+        if (previous != 0L && now - previous < Duration.ofMinutes(1).toNanos()) {
+            suppressedFallbackWarnings.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
+            return;
+        }
+        if (!lastWarning.compareAndSet(previous, now)) {
+            suppressedFallbackWarnings.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
+            return;
+        }
+        long suppressed = suppressedFallbackWarnings.computeIfAbsent(outcome, ignored -> new LongAdder())
+                .sumThenReset();
+        logger.warn("LunaChat Velocity translation fallback: provider={}, model={}, status={}, "
+                        + "occurrencesSinceLastWarning={}. Original text was retained; check API key validity, "
+                        + "model access, quota, network, and /lcauthority status. Message content and credentials "
+                        + "are not logged.", config.provider(), profile == null ? "unknown" : profile.model(),
+                outcome, suppressed + 1L);
+    }
     String status() {
         if (service != null && !service.isCacheAvailable()) return "cache unavailable; provider calls blocked";
         String languages = config.allowedLanguages().stream().map(LanguageTag::value).toList().toString();
         return status + ", allowedLanguages=" + languages + ", maximumMessageLength="
-                + config.maximumMessageLength() + ", requestsPerMinute=" + config.requestsPerMinute();
+                + config.maximumMessageLength() + ", requestsPerMinute=" + config.requestsPerMinute()
+                + ", outcomes=" + observedOutcomes.entrySet().stream()
+                        .filter(entry -> entry.getValue().sum() > 0)
+                        .sorted(Map.Entry.comparingByKey())
+                        .map(entry -> entry.getKey().name() + ":" + entry.getValue().sum())
+                        .toList();
     }
     @Override public void close() { if (service != null) service.close(); }
 

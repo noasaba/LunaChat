@@ -18,7 +18,8 @@ import static org.junit.Assume.assumeTrue;
 public class GeminiLiveApiIntegrationTest {
     private static final String API_KEY_ENV = "GEMINI_API_KEY";
     private static final String ENABLE_ENV = "LUNACHAT_GEMINI_LIVE_TEST";
-    private static final String MODEL = "gemini-3.5-flash-lite";
+    private static final String MODEL = System.getenv().getOrDefault("LUNACHAT_GEMINI_MODEL",
+            "gemini-3.5-flash-lite");
     private static final String URL = "https://example.test/lunachat";
 
     @Test
