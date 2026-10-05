@@ -34,7 +34,7 @@ public class PaperTranslationDeliveryQueueTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
     @Test
-    public void overloadedTranslationFallsBackWithoutReorderingOrFloodingScheduler() throws Exception {
+    public void overloadQueueBoundsFallbacksAndUsesImmediateOriginalText() throws Exception {
         Field serverField = field(Bukkit.class, "server");
         Field pluginField = field(LunaChatBukkit.class, "instance");
         Object previousServer = serverField.get(null);
@@ -42,6 +42,7 @@ public class PaperTranslationDeliveryQueueTest {
         AtomicInteger pendingDeliveries = (AtomicInteger) field(PaperTranslationDispatcher.class,
                 "PENDING_DELIVERIES").get(null);
         int previousPending = pendingDeliveries.get();
+        long overflowFallbacksBefore = PaperTranslationDispatcher.overflowFallbackCount();
 
         try {
             UUID playerId = UUID.randomUUID();
@@ -84,7 +85,6 @@ public class PaperTranslationDeliveryQueueTest {
             LunaChatConfig config = new LunaChatConfig(temporary.getRoot(), null);
             CompletableFuture<String> delayedFirstTranslation = new CompletableFuture<>();
             CountDownLatch firstProviderStarted = new CountDownLatch(1);
-            CountDownLatch otherProviderCalls = new CountDownLatch(127);
             AtomicInteger providerCalls = new AtomicInteger();
             TranslationService.Config serviceConfig = new TranslationService.Config(0, 512,
                     Duration.ofMinutes(1), Duration.ofSeconds(10), 8, 256, 128,
@@ -95,23 +95,28 @@ public class PaperTranslationDeliveryQueueTest {
                     firstProviderStarted.countDown();
                     return delayedFirstTranslation;
                 }
-                otherProviderCalls.countDown();
                 return CompletableFuture.completedFuture("translated " + request.text());
             }, serviceConfig);
                     PaperTranslationDispatcher dispatcher = new PaperTranslationDispatcher(config, service,
                             new TranslationProfile("test", "test-model", "test"), TranslationPhraseBook.empty())) {
                 for (int i = 1; i <= 128; i++) {
-                    assertTrue(dispatcher.dispatchNormal("en", "message-" + i, List.of(recipient), null,
+                    String sourceLocale = i == 1 ? "en" : "ja";
+                    assertTrue(dispatcher.dispatchNormal(sourceLocale, "message-" + i, List.of(recipient), null,
                             "Sender", false, null, null));
                 }
                 assertTrue("first translation should be held open", firstProviderStarted.await(5, TimeUnit.SECONDS));
-                assertTrue("the rest of the bounded translation work should finish behind it",
-                        otherProviderCalls.await(5, TimeUnit.SECONDS));
+                assertEquals("queued original fallbacks count against the same recipient bound", 1,
+                        providerCalls.get());
 
                 assertTrue(dispatcher.dispatchNormal("en", "message-129", List.of(recipient), null,
                         "Sender", false, null, null));
-                assertEquals("overflow must wait in the same per-player order queue", 0, scheduledTasks.size());
-                assertTrue("nothing may overtake the first pending message", received.isEmpty());
+                assertEquals("overflow original is sent immediately without another retained slot",
+                        List.of("message-129"), received);
+                assertEquals("the entire ordered queue, including fallback actions, is capped",
+                        128, PaperTranslationDispatcher.pendingDeliveryCount());
+                assertEquals(overflowFallbacksBefore + 1, PaperTranslationDispatcher.overflowFallbackCount());
+                assertEquals("the overflow fallback must not create an unbounded scheduler task", 0,
+                        scheduledTasks.size());
 
                 delayedFirstTranslation.complete("translated message-1");
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -122,10 +127,11 @@ public class PaperTranslationDeliveryQueueTest {
                 }
 
                 assertEquals("all chat messages must eventually be delivered", 129, received.size());
-                for (int i = 1; i <= 128; i++) {
-                    assertEquals("translated message-" + i + "§7(message-" + i + ")§r", received.get(i - 1));
-                }
-                assertEquals("the over-cap message should use the original text", "message-129", received.get(128));
+                assertEquals("translated message-1§7(message-1)§r", received.get(1));
+                for (int i = 2; i <= 128; i++) assertEquals("message-" + i, received.get(i));
+                assertEquals("overload fallback is delivered immediately and can overtake queued translations",
+                        "message-129", received.get(0));
+                assertEquals(0, PaperTranslationDispatcher.pendingDeliveryCount());
                 assertTrue("overflow deliveries should be drained in bounded scheduler batches",
                         schedulerCalls.get() <= 3);
             } finally {

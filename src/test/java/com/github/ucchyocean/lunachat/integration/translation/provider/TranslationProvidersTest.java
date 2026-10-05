@@ -142,6 +142,48 @@ public class TranslationProvidersTest {
     }
 
     @Test
+    public void openAiCompatibleAdapterBoundsGeneratedOutputAndAllowsConfiguration() {
+        response.set(body -> openAiResponse("translated"));
+        TranslationRequest plain = new TranslationRequest("hello", LanguageTag.of("en"), LanguageTag.of("ja"),
+                new TranslationProfile("mock", "mock-model", "test"));
+
+        new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), endpoint, "", "mock-model",
+                Map.of(), Duration.ofSeconds(2)).translate(plain).toCompletableFuture().join();
+        assertEquals(512, new JsonParser().parse(lastRequest.get()).getAsJsonObject().get("max_tokens").getAsInt());
+
+        new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), endpoint, "", "mock-model",
+                Map.of(), Duration.ofSeconds(2), 128).translate(plain).toCompletableFuture().join();
+        assertEquals(128, new JsonParser().parse(lastRequest.get()).getAsJsonObject().get("max_tokens").getAsInt());
+
+        new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), endpoint, "", "mock-model",
+                Map.of(), Duration.ofSeconds(2), 96, "max_completion_tokens")
+                .translate(plain).toCompletableFuture().join();
+        JsonObject completionRequest = new JsonParser().parse(lastRequest.get()).getAsJsonObject();
+        assertEquals(96, completionRequest.get("max_completion_tokens").getAsInt());
+        assertFalse(completionRequest.has("max_tokens"));
+
+        new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), endpoint, "", "o3-mini",
+                Map.of(), Duration.ofSeconds(2), 512, "max_completion_tokens", "developer", null)
+                .translate(plain).toCompletableFuture().join();
+        JsonObject reasoningRequest = new JsonParser().parse(lastRequest.get()).getAsJsonObject();
+        assertEquals("developer", reasoningRequest.getAsJsonArray("messages").get(0)
+                .getAsJsonObject().get("role").getAsString());
+        assertFalse(reasoningRequest.has("temperature"));
+    }
+
+    @Test
+    public void openAiCompatibleAdapterRejectsTruncatedOutput() {
+        response.set(body -> openAiResponseWithFinishReason("partial translation", "length"));
+        try {
+            new OpenAiCompatibleTranslationProvider(HttpClient.newHttpClient(), endpoint, "", "mock-model",
+                    Map.of(), Duration.ofSeconds(2), 16).translate(request()).toCompletableFuture().join();
+            fail("truncated provider output must not be accepted");
+        } catch (CompletionException expected) {
+            assertTrue(expected.getCause().getMessage().contains("did not finish normally"));
+        }
+    }
+
+    @Test
     public void openAiCompatibleEndpointPreservesQueryForBaseAndFullEndpointUrls() {
         response.set(body -> openAiResponse("translated"));
         TranslationRequest plain = new TranslationRequest("hello", LanguageTag.of("ja"), LanguageTag.of("en"),
@@ -228,12 +270,17 @@ public class TranslationProvidersTest {
     }
 
     private static String openAiResponse(String text) {
+        return openAiResponseWithFinishReason(text, "stop");
+    }
+
+    private static String openAiResponseWithFinishReason(String text, String finishReason) {
         JsonObject root = new JsonObject();
         JsonArray choices = new JsonArray();
         JsonObject choice = new JsonObject();
         JsonObject message = new JsonObject();
         message.addProperty("content", text);
         choice.add("message", message);
+        choice.addProperty("finish_reason", finishReason);
         choices.add(choice);
         root.add("choices", choices);
         return root.toString();

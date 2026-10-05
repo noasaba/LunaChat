@@ -38,4 +38,22 @@ public class DataMaps {
         privateReplyMap.put(sender, target); privateReplyNames.put(sender, targetName);
         privateReplyMap.put(target, sender); privateReplyNames.put(target, senderName);
     }
+
+    /** Records the caller's reply target when `/tell <player>` opens a conversation without sending a message. */
+    public static synchronized void rememberPrivateReplyTarget(UUID sender, UUID target, String targetName) {
+        privateReplyMap.put(sender, target);
+        privateReplyNames.put(sender, targetName);
+    }
+
+    /** Drops session-only reply state when either participant leaves the network. */
+    public static synchronized void clearPrivateReply(UUID player) {
+        if (player == null) return;
+        privateReplyMap.remove(player);
+        privateReplyNames.remove(player);
+        privateReplyMap.entrySet().removeIf(entry -> {
+            if (!player.equals(entry.getValue())) return false;
+            privateReplyNames.remove(entry.getKey());
+            return true;
+        });
+    }
 }

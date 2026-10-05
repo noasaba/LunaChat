@@ -31,13 +31,16 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 
-@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.36-SNAPSHOT",
+@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.37-SNAPSHOT",
         dependencies = {@Dependency(id = "svsync", optional = true)},
         description = "LunaChat network authority for Velocity 4.1")
 public final class LunaChatVelocity implements LunaChatApiProvider {
     public static final MinecraftChannelIdentifier CHANNEL = MinecraftChannelIdentifier.create(
             "lunachat", "network_v" + NetworkProtocol.VERSION);
     private static final java.util.List<MinecraftChannelIdentifier> PREVIOUS_CHANNELS = java.util.List.of(
+            MinecraftChannelIdentifier.create("lunachat", "network_v15"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v14"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v13"),
             MinecraftChannelIdentifier.create("lunachat", "network_v12"),
             MinecraftChannelIdentifier.create("lunachat", "network_v11"),
             MinecraftChannelIdentifier.create("lunachat", "network_v10"));
@@ -92,7 +95,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         if (PREVIOUS_CHANNELS.contains(event.getIdentifier())) {
             event.setResult(PluginMessageEvent.ForwardResult.handled());
             if (oldWireWarningLogged.compareAndSet(false, true)) {
-                logger.warn("Rejected older LunaChat backend wire; wire 14 is required. Upgrade Paper and Velocity together.");
+                logger.warn("Rejected older LunaChat backend wire; wire 16 is required. Upgrade Paper and Velocity together.");
             }
             return;
         }

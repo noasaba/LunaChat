@@ -20,6 +20,10 @@ public final class OpenAiCompatibleTranslationProvider extends AbstractHttpTrans
     private final String apiKey;
     private final String model;
     private final Map<String, String> headers;
+    private final int maximumOutputTokens;
+    private final String outputTokenParameter;
+    private final String instructionRole;
+    private final Double temperature;
 
     /**
      * @param baseUrl service base URL (for example https://api.openai.com/v1) or a full
@@ -28,28 +32,86 @@ public final class OpenAiCompatibleTranslationProvider extends AbstractHttpTrans
     public OpenAiCompatibleTranslationProvider(HttpClient client, URI baseUrl, String apiKey,
                                                 String model, Map<String, String> headers,
                                                 Duration timeout) {
+        this(client, baseUrl, apiKey, model, headers, timeout, 512);
+    }
+
+    /**
+     * @param maximumOutputTokens provider response-token ceiling (1..8192)
+     */
+    public OpenAiCompatibleTranslationProvider(HttpClient client, URI baseUrl, String apiKey,
+                                                String model, Map<String, String> headers,
+                                                Duration timeout, int maximumOutputTokens) {
+        this(client, baseUrl, apiKey, model, headers, timeout, maximumOutputTokens, "max_tokens");
+    }
+
+    public OpenAiCompatibleTranslationProvider(HttpClient client, URI baseUrl, String apiKey,
+                                                String model, Map<String, String> headers,
+                                                Duration timeout, int maximumOutputTokens,
+                                                String outputTokenParameter) {
+        this(client, baseUrl, apiKey, model, headers, timeout, maximumOutputTokens,
+                outputTokenParameter, "system", 0.0d);
+    }
+
+    public OpenAiCompatibleTranslationProvider(HttpClient client, URI baseUrl, String apiKey,
+                                                String model, Map<String, String> headers,
+                                                Duration timeout, int maximumOutputTokens,
+                                                String outputTokenParameter, String instructionRole,
+                                                Double temperature) {
         super(client, timeout);
+        if (maximumOutputTokens < 1 || maximumOutputTokens > 8192) {
+            throw new IllegalArgumentException("maximumOutputTokens must be between 1 and 8192");
+        }
+        if (!"max_tokens".equals(outputTokenParameter)
+                && !"max_completion_tokens".equals(outputTokenParameter)) {
+            throw new IllegalArgumentException("outputTokenParameter must be max_tokens or max_completion_tokens");
+        }
+        if (!"system".equals(instructionRole) && !"developer".equals(instructionRole)) {
+            throw new IllegalArgumentException("instructionRole must be system or developer");
+        }
+        if (temperature != null && (!Double.isFinite(temperature) || temperature < 0.0d || temperature > 2.0d)) {
+            throw new IllegalArgumentException("temperature must be null or between 0 and 2");
+        }
         this.endpoint = chatCompletionsEndpoint(Objects.requireNonNull(baseUrl, "baseUrl"));
         this.apiKey = apiKey == null ? "" : apiKey.strip();
         this.model = requireNonBlank(model, "model");
         this.headers = headers == null ? Map.of() : Map.copyOf(headers);
+        this.maximumOutputTokens = maximumOutputTokens;
+        this.outputTokenParameter = outputTokenParameter;
+        this.instructionRole = instructionRole;
+        this.temperature = temperature;
     }
 
     public static OpenAiCompatibleTranslationProvider openAi(HttpClient client, String apiKey, String model,
                                                               Duration timeout) {
+        return openAi(client, apiKey, model, timeout, 512);
+    }
+
+    public static OpenAiCompatibleTranslationProvider openAi(HttpClient client, String apiKey, String model,
+                                                              Duration timeout, int maximumOutputTokens) {
         return new OpenAiCompatibleTranslationProvider(client, URI.create("https://api.openai.com/v1"),
-                apiKey, model, Map.of(), timeout);
+                apiKey, model, Map.of(), timeout, maximumOutputTokens, "max_completion_tokens", "developer", null);
     }
 
     public static OpenAiCompatibleTranslationProvider deepSeek(HttpClient client, String apiKey, String model,
                                                                 Duration timeout) {
+        return deepSeek(client, apiKey, model, timeout, 512);
+    }
+
+    public static OpenAiCompatibleTranslationProvider deepSeek(HttpClient client, String apiKey, String model,
+                                                                Duration timeout, int maximumOutputTokens) {
         return new OpenAiCompatibleTranslationProvider(client, URI.create("https://api.deepseek.com/v1"),
-                apiKey, model, Map.of(), timeout);
+                apiKey, model, Map.of(), timeout, maximumOutputTokens);
     }
 
     public static OpenAiCompatibleTranslationProvider ollama(HttpClient client, String baseUrl, String model,
                                                               Duration timeout) {
-        return new OpenAiCompatibleTranslationProvider(client, URI.create(baseUrl), "", model, Map.of(), timeout);
+        return ollama(client, baseUrl, model, timeout, 512);
+    }
+
+    public static OpenAiCompatibleTranslationProvider ollama(HttpClient client, String baseUrl, String model,
+                                                              Duration timeout, int maximumOutputTokens) {
+        return new OpenAiCompatibleTranslationProvider(client, URI.create(baseUrl), "", model, Map.of(), timeout,
+                maximumOutputTokens);
     }
 
     @Override
@@ -59,10 +121,11 @@ public final class OpenAiCompatibleTranslationProvider extends AbstractHttpTrans
         JsonObject payload = new JsonObject();
         payload.addProperty("model", model);
         JsonArray messages = new JsonArray();
-        messages.add(message("system", SYSTEM_PROMPT));
+        messages.add(message(instructionRole, SYSTEM_PROMPT));
         messages.add(message("user", promptData(request, protectedText.value())));
         payload.add("messages", messages);
-        payload.addProperty("temperature", 0);
+        if (temperature != null) payload.addProperty("temperature", temperature);
+        payload.addProperty(outputTokenParameter, maximumOutputTokens);
 
         String[] auth = apiKey.isEmpty() ? new String[0] : new String[]{"Authorization", "Bearer " + apiKey};
         String[] allHeaders = new String[auth.length + headers.size() * 2];
@@ -74,15 +137,19 @@ public final class OpenAiCompatibleTranslationProvider extends AbstractHttpTrans
         }
         return post(endpoint, payload, allHeaders).thenApply(response -> {
             try {
-                String content = response.getAsJsonArray("choices").get(0).getAsJsonObject()
-                        .getAsJsonObject("message").get("content").getAsString();
+                JsonObject choice = response.getAsJsonArray("choices").get(0).getAsJsonObject();
+                if (choice.has("finish_reason") && !"stop".equals(choice.get("finish_reason").getAsString())) {
+                    throw new IllegalStateException("Translation provider did not finish normally");
+                }
+                String content = choice.getAsJsonObject("message").get("content").getAsString();
                 if (content.isBlank()) {
                     throw new IllegalStateException("Translation provider returned empty text");
                 }
                 return protectedText.restore(content.strip());
             } catch (RuntimeException malformed) {
                 if (malformed instanceof IllegalStateException state
-                        && "Translation provider changed a protected token".equals(state.getMessage())) {
+                        && ("Translation provider changed a protected token".equals(state.getMessage())
+                                || "Translation provider did not finish normally".equals(state.getMessage()))) {
                     throw state;
                 }
                 throw new IllegalStateException("Translation provider response omitted translated text");

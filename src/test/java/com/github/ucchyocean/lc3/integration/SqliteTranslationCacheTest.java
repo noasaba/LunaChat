@@ -15,6 +15,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
 public class SqliteTranslationCacheTest {
@@ -134,6 +135,20 @@ public class SqliteTranslationCacheTest {
             assertEquals(1, cache.get(cacheKey("hello")).matchingSuccesses());
             cache.put(cacheKey("hello"), "new", 3000);
             assertEquals(2, cache.get(cacheKey("hello")).matchingSuccesses());
+        }
+    }
+
+    @Test
+    public void conditionalStaleRemovalPreservesANewerCachedTranslation() throws Exception {
+        File database = new File(temporary.newFolder(), "conditional-remove-cache.db");
+        TranslationCache.Key key = cacheKey("hello");
+        try (SqliteTranslationCache cache = new SqliteTranslationCache(database, 32, 100)) {
+            cache.put(key, "old translation", 100L);
+            TranslationCache.Entry stale = cache.get(key);
+            cache.put(key, "new translation", 200L);
+
+            assertFalse(cache.removeIfUnchanged(key, stale));
+            assertEquals("new translation", cache.get(key).translatedText());
         }
     }
 

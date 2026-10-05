@@ -31,6 +31,11 @@ final class LoggingTranslationCache implements TranslationCache {
         catch (RuntimeException failure) { warn(failure); throw failure; }
     }
 
+    @Override public boolean removeIfUnchanged(Key key, Entry expected) {
+        try { return delegate.removeIfUnchanged(key, expected); }
+        catch (RuntimeException failure) { warn(failure); throw failure; }
+    }
+
     private void warn(RuntimeException failure) {
         if (warned.compareAndSet(false, true)) {
             logger.warning("LunaChat translation cache I/O failed; translation will continue without that cache operation ("

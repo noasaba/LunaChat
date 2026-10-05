@@ -33,6 +33,13 @@ final class InMemoryTranslationCache implements TranslationCache {
     }
 
     @Override
+    public synchronized boolean removeIfUnchanged(Key key, Entry expected) {
+        if (!expected.equals(entries.get(key))) return false;
+        entries.remove(key);
+        return true;
+    }
+
+    @Override
     public synchronized void close() {
         entries.clear();
     }

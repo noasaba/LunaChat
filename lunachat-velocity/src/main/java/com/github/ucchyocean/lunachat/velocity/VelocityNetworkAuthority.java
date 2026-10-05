@@ -19,6 +19,7 @@ import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
 import com.github.ucchyocean.lunachat.core.network.PresenceCodec;
 import com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec;
 import com.github.ucchyocean.lunachat.core.network.NetworkProtocol;
+import com.github.ucchyocean.lunachat.core.network.ExternalTranslationDemandCodec;
 import com.github.ucchyocean.lunachat.api.RuntimeRole;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.proxy.ProxyServer;
@@ -57,6 +58,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final PrivateMessageCodec privateMessages = new PrivateMessageCodec();
     private final PresenceCodec presences = new PresenceCodec();
     private final PlayerPreferencesCodec playerPreferences = new PlayerPreferencesCodec();
+    private final ExternalTranslationDemandCodec externalTranslationDemands = new ExternalTranslationDemandCodec();
     private volatile PresenceVisibilityProvider presenceVisibilityProvider;
     private record PendingPrivate(String sourceNode, String targetNode, UUID target, Instant expires, int attempts) {}
     private final Map<UUID, PendingPrivate> privatePending = new ConcurrentHashMap<>();
@@ -131,6 +133,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final int pendingCapacity;
     private final int receiptCapacity;
     private final IntegrationRuntime runtime;
+    private AutoCloseable externalTranslationDemandSubscription;
 
     VelocityNetworkAuthority(ProxyServer proxy, Logger logger, ChannelIdentifier channel,
             AuthorityChannelStore store, byte[] secret, int pendingCapacity, int receiptCapacity) throws IOException {
@@ -164,6 +167,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     }
                 },
                 Clock.systemUTC(), "velocity", pendingCapacity, receiptCapacity);
+        externalTranslationDemandSubscription = runtime.observeExternalTranslationDemandChanges(
+                this::publishExternalTranslationDemandSnapshot);
     }
 
     IntegrationRuntime runtime() { return runtime; }
@@ -268,6 +273,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                         sourceNode.getBytes(StandardCharsets.UTF_8), Instant.now().plusSeconds(10));
                 sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.STATE, null,
                         channelStates.encode(memberships.snapshot()), Instant.now().plusSeconds(30));
+                sendExternalTranslationDemandState(sourceNode);
                 return;
             }
             requireSession(sourceNode, frame);
@@ -707,6 +713,13 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         if (current.isEmpty()) { sendPrivateResult(sourceNode, frame, "NOT_FOUND", null, "", null); return; }
         String targetNode = current.get().getServerInfo().getName();
         if (!isCatalogSynchronized(targetNode)) { sendPrivateResult(sourceNode, frame, "BACKEND_UNAVAILABLE", null, "", null); return; }
+        if (request.content().isEmpty()) {
+            // `/tell <player>` opens the reply target without sending an empty chat message.
+            sendPrivateResult(sourceNode, frame, "READY", target.getUniqueId(), target.getUsername(), null);
+            logger.debug("PM conversation opened: requestId={}, sourceNode={}, targetNode={}",
+                    frame.logicalMessageId(), sourceNode, targetNode);
+            return;
+        }
         privatePending.put(frame.logicalMessageId(), new PendingPrivate(sourceNode, targetNode, target.getUniqueId(), frame.expiresAt(), 0));
         privateRequests.put(frame.logicalMessageId(), request); privateFrames.put(frame.logicalMessageId(), frame);
         logger.debug("PM delivery queued: requestId={}, sourceNode={}, targetNode={}", frame.logicalMessageId(),
@@ -1023,8 +1036,29 @@ final class VelocityNetworkAuthority implements AutoCloseable {
 
     private void sendState(String node) {
         Session session = sessions.get(node);
-        if (session != null) sendNow(node, session.id(), session.epoch(), FrameType.STATE, null,
-                channelStates.encode(memberships.snapshot()), Instant.now().plusSeconds(30));
+        if (session != null) {
+            sendNow(node, session.id(), session.epoch(), FrameType.STATE, null,
+                    channelStates.encode(memberships.snapshot()), Instant.now().plusSeconds(30));
+            sendExternalTranslationDemandState(node);
+        }
+    }
+
+    private synchronized void publishExternalTranslationDemandSnapshot(
+            Map<com.github.ucchyocean.lunachat.api.ChannelId, Set<String>> demands) {
+        if (protocolVersion < 15) return;
+        for (String node : sessions.keySet()) sendExternalTranslationDemandState(node, demands);
+    }
+
+    private void sendExternalTranslationDemandState(String node) {
+        sendExternalTranslationDemandState(node, runtime.externalTranslationDemandSnapshot());
+    }
+
+    private void sendExternalTranslationDemandState(String node,
+            Map<com.github.ucchyocean.lunachat.api.ChannelId, Set<String>> demands) {
+        if (protocolVersion < 15) return;
+        Session session = sessions.get(node);
+        if (session != null) sendNow(node, session.id(), session.epoch(), FrameType.EXTERNAL_TRANSLATION_DEMAND,
+                null, externalTranslationDemands.encode(demands), Instant.now().plusSeconds(30));
     }
 
     private void sendAttempt(String node, Session session, ReliableOutbox.Attempt attempt) {
@@ -1065,6 +1099,11 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     @Override public void close() {
+        if (externalTranslationDemandSubscription != null) {
+            try { externalTranslationDemandSubscription.close(); }
+            catch (Exception ignored) { }
+            externalTranslationDemandSubscription = null;
+        }
         sessions.clear();
         presenceOutboxes.clear();
         presenceResyncPending.clear();

@@ -20,6 +20,17 @@ public interface TranslationCache extends AutoCloseable {
     void put(Key key, String translatedText, long storedAtMillis);
     void remove(Key key);
 
+    /**
+     * Removes the entry only when it still matches the value observed by the caller.
+     * Shared or persistent implementations should override this atomically; the default is best-effort.
+     */
+    default boolean removeIfUnchanged(Key key, Entry expected) {
+        Entry current = get(key);
+        if (!expected.equals(current)) return false;
+        remove(key);
+        return true;
+    }
+
     @Override
     default void close() {}
 }

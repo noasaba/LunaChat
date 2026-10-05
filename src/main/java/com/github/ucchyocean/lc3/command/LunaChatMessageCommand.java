@@ -92,7 +92,6 @@ public class LunaChatMessageCommand {
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole()) && inviter instanceof ChannelMemberBukkit bukkit
                 && bukkit.getPlayer() != null) {
             String body = message == null ? "" : message.trim();
-            if (body.isEmpty()) { inviter.sendMessage(Messages.errmsgCommand()); return; }
             com.github.ucchyocean.lc3.LunaChatBukkit paper = (com.github.ucchyocean.lc3.LunaChatBukkit)LunaChat.getPlugin();
             paper.getIntegrationService().requestPrivate(bukkit.getPlayer().getUniqueId(),
                     inviter.getName(), invitedName, body, paper.getIntegrationService().playerLanguage(bukkit.getPlayer())).whenComplete((result, error) ->
@@ -100,6 +99,14 @@ public class LunaChatMessageCommand {
                     paper.getLogger().fine("PM request completed: status=" + (error == null && result != null ? result.status() : "ERROR"));
                     if (error != null || result == null) {
                         inviter.sendMessage("LunaChat private message authority is unavailable.");
+                        return;
+                    }
+                    if ("READY".equals(result.status())) {
+                        if (result.target() == null || result.targetName() == null || result.targetName().isBlank()) {
+                            inviter.sendMessage("LunaChat private message authority returned an invalid conversation target.");
+                            return;
+                        }
+                        DataMaps.rememberPrivateReplyTarget(bukkit.getPlayer().getUniqueId(), result.target(), result.targetName());
                         return;
                     }
                     if (!"DELIVERED".equals(result.status())) {

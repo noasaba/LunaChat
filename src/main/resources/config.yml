@@ -128,8 +128,8 @@ integration:
 # API keys are read from the named environment variables and are never logged.
 translation:
   enabled: false
-  # Also attach one translated variant to network messages for external bridges (for example Discord).
-  # The bridge decides whether/how to display it. Uses the same cache and per-Paper rate limit.
+  # Allow variants on channels requested by an API-aware bridge (for example Discord).
+  # No mapping/demand means no external provider request; shared cache and per-Paper rate limit apply.
   external:
     enabled: false
     target-language: ja
@@ -150,6 +150,7 @@ translation:
   provider: openai-compatible # deepl, google, openai, gemini, deepseek, ollama, openai-compatible
   timeout-millis: 2000
   maximum-message-length: 512
+  maximum-output-tokens: 512 # OpenAI-compatible providers; bounded to 1..8192
   executor:
     threads: 4
     queue-capacity: 128
@@ -189,6 +190,7 @@ translation:
       base-url: ''
       api-key-env: ''
       model: ''
+      output-token-parameter: max_tokens # or max_completion_tokens, depending on endpoint compatibility
 
 
 # -------------------- dynmap linkage setting --------------------

@@ -90,6 +90,7 @@ public class LunaChatConfig {
     private String translationProvider;
     private int translationTimeoutMillis;
     private int translationMaximumMessageLength;
+    private int translationMaximumOutputTokens;
     private int translationThreads;
     private int translationQueueCapacity;
     private int translationMaximumConcurrentRequests;
@@ -117,6 +118,7 @@ public class LunaChatConfig {
     private String translationCompatibleBaseUrl;
     private String translationCompatibleKeyEnv;
     private String translationCompatibleModel;
+    private String translationCompatibleOutputTokenParameter;
 
     /** OPの画面に、全チャンネルの発言内容を表示するかどうか */
     private boolean opListenAllChannel;
@@ -300,6 +302,7 @@ public class LunaChatConfig {
         translationProvider = config.getString("translation.provider", "openai-compatible").trim().toLowerCase();
         translationTimeoutMillis = bounded(config.getInt("translation.timeout-millis", 2000), 100, 30000);
         translationMaximumMessageLength = bounded(config.getInt("translation.maximum-message-length", 512), 1, 4096);
+        translationMaximumOutputTokens = bounded(config.getInt("translation.maximum-output-tokens", 512), 1, 8192);
         translationThreads = bounded(config.getInt("translation.executor.threads", 4), 1, 32);
         translationQueueCapacity = bounded(config.getInt("translation.executor.queue-capacity", 128), 1, 4096);
         translationMaximumConcurrentRequests = bounded(
@@ -345,6 +348,9 @@ public class LunaChatConfig {
         translationCompatibleBaseUrl = config.getString("translation.providers.openai-compatible.base-url", "");
         translationCompatibleKeyEnv = config.getString("translation.providers.openai-compatible.api-key-env", "");
         translationCompatibleModel = config.getString("translation.providers.openai-compatible.model", "");
+        translationCompatibleOutputTokenParameter = config.getString(
+                "translation.providers.openai-compatible.output-token-parameter", "max_tokens")
+                .trim().toLowerCase();
 
         opListenAllChannel = config.getBoolean("opListenAllChannel", false);
 
@@ -360,6 +366,7 @@ public class LunaChatConfig {
             config.getBoolean("sendFormattedMessageToDynmap", false);
         dynmapChannel = config.getString("dynmapChannel", "");
         ngword = config.getStringList("ngword");
+        if (ngword == null) ngword = List.of();
         ngwordAction = NGWordAction.fromID(config.getString("ngwordAction", "mask"));
 
         ngwordCompiled = new ArrayList<Pattern>();
@@ -603,6 +610,7 @@ public class LunaChatConfig {
     public String getTranslationProvider() { return translationProvider; }
     public int getTranslationTimeoutMillis() { return translationTimeoutMillis; }
     public int getTranslationMaximumMessageLength() { return translationMaximumMessageLength; }
+    public int getTranslationMaximumOutputTokens() { return translationMaximumOutputTokens; }
     public int getTranslationThreads() { return translationThreads; }
     public int getTranslationQueueCapacity() { return translationQueueCapacity; }
     public int getTranslationMaximumConcurrentRequests() { return translationMaximumConcurrentRequests; }
@@ -630,6 +638,9 @@ public class LunaChatConfig {
     public String getTranslationCompatibleBaseUrl() { return translationCompatibleBaseUrl; }
     public String getTranslationCompatibleKeyEnv() { return translationCompatibleKeyEnv; }
     public String getTranslationCompatibleModel() { return translationCompatibleModel; }
+    public String getTranslationCompatibleOutputTokenParameter() {
+        return translationCompatibleOutputTokenParameter;
+    }
 
     /**
      * NGワード

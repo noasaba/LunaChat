@@ -24,6 +24,7 @@ import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
 import com.github.ucchyocean.lunachat.core.network.PresenceCodec;
 import com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec;
 import com.github.ucchyocean.lunachat.core.network.NetworkProtocol;
+import com.github.ucchyocean.lunachat.core.network.ExternalTranslationDemandCodec;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.messaging.PluginMessageListener;
@@ -59,6 +60,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     private final PrivateMessageCodec privateMessages = new PrivateMessageCodec();
     private final PresenceCodec presences = new PresenceCodec();
     private final PlayerPreferencesCodec playerPreferences = new PlayerPreferencesCodec();
+    private final ExternalTranslationDemandCodec externalTranslationDemands = new ExternalTranslationDemandCodec();
     private final Map<UUID, PendingChange> changes = new LinkedHashMap<>();
     private record PendingChange(AuthoritySnapshotCodec.Change change, Instant expires,
             CompletableFuture<Boolean> completion) {}
@@ -405,6 +407,8 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                         plugin.getLogger().warning("Rejected LunaChat authority catalog: " + rejectedCatalog.getMessage());
                     }
                 });
+            } else if (frame.type() == FrameType.EXTERNAL_TRANSLATION_DEMAND && ready.get()) {
+                integration.applyExternalTranslationDemandSnapshot(externalTranslationDemands.decode(frame.payload()));
             } else if (frame.type() == FrameType.MEMBER_RESULT && frame.logicalMessageId() != null) {
                 PendingChange pending = changes.remove(frame.logicalMessageId());
                 if (pending != null) pending.completion().complete(
@@ -558,6 +562,9 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
 
     private synchronized void updateNetworkPlayers(PresenceCodec.Event event) {
         networkPlayers.apply(event);
+        if (event.kind() == PresenceCodec.Kind.QUIT) {
+            com.github.ucchyocean.lc3.command.DataMaps.clearPrivateReply(event.player());
+        }
     }
 
     synchronized java.util.List<String> visibleNetworkPlayerNames(ChannelMember sender, String prefix) {

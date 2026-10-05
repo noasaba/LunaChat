@@ -66,6 +66,11 @@ disabled; the granular `lunachat-admin.*` nodes remain unchanged.
 - Passphrase mismatch/tamper/protocol/session mismatch: warning plus session removal.
 - Replay: debug/fine discard, session retained.
 - Queue/dedup full: explicit `OVER_CAPACITY` or warning; no unbounded growth.
+- Translation queue full: affected recipients still receive the original body immediately;
+  this overload fallback can overtake earlier messages waiting for translation.
+  If an outbound network publication bypasses the translation-order queue under
+  saturation, it may overtake messages already waiting for translation; check
+  the queue warning before investigating order.
 - Observer failure: isolated and never fails chat delivery.
 
 Monitor rejected frame counts, outbox-full warnings, API status/result codes,

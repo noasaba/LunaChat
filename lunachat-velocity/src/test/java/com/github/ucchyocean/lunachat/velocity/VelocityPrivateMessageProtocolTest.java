@@ -112,6 +112,38 @@ class VelocityPrivateMessageProtocolTest {
         }
     }
 
+    @Test
+    void emptyTellOpensReplyTargetAndFollowUpIsTheOnlyDeliveredMessage() throws Exception {
+        try (Harness h = new Harness(directory)) {
+            UUID senderId = UUID.randomUUID();
+            UUID targetId = UUID.randomUUID();
+            h.players.add(h.player(senderId, "Alice", new AtomicReference<>("paper-a")));
+            h.players.add(h.player(targetId, "Bob", new AtomicReference<>("paper-b")));
+            h.synchronize("paper-a");
+            h.synchronize("paper-b");
+            h.sent.clear();
+
+            UUID openId = UUID.randomUUID();
+            h.sendPrivateRequest("paper-a", senderId, "Alice", "Bob", "", openId);
+
+            var opened = h.lastPrivateResult("paper-a");
+            assertEquals("READY", opened.status());
+            assertEquals(targetId, opened.target());
+            assertEquals("Bob", opened.targetName());
+            assertTrue(h.sent.stream().noneMatch(sent -> sent.frame().type() == FrameType.PRIVATE_DELIVERY),
+                    "opening /tell without a body must not deliver an empty message");
+
+            UUID replyId = UUID.randomUUID();
+            h.sendPrivateRequest("paper-a", senderId, "Alice", "Bob", "actual reply", replyId);
+            Sent deliveryFrame = h.sent.stream().filter(sent -> sent.frame().type() == FrameType.PRIVATE_DELIVERY)
+                    .findFirst().orElseThrow();
+            assertEquals("paper-b", deliveryFrame.node());
+            assertEquals(replyId, deliveryFrame.frame().logicalMessageId());
+            assertEquals("actual reply", h.privateMessages.decodeDelivery(deliveryFrame.frame().payload()).content());
+            assertFalse(openId.equals(deliveryFrame.frame().logicalMessageId()));
+        }
+    }
+
     private record Sent(String node, SecureFrame frame) {}
 
     private static final class Harness implements AutoCloseable {
@@ -176,9 +208,13 @@ class VelocityPrivateMessageProtocolTest {
         }
 
         private void sendPrivateRequest(String node, UUID sender, String senderName, String targetName) {
-            UUID requestId = UUID.randomUUID();
+            sendPrivateRequest(node, sender, senderName, targetName, "hello", UUID.randomUUID());
+        }
+
+        private void sendPrivateRequest(String node, UUID sender, String senderName, String targetName,
+                String content, UUID requestId) {
             send(node, FrameType.PRIVATE_REQUEST, requestId,
-                    privateMessages.encode(new PrivateMessageCodec.Request(sender, senderName, targetName, "hello")));
+                    privateMessages.encode(new PrivateMessageCodec.Request(sender, senderName, targetName, content)));
         }
 
         private PrivateMessageCodec.Result lastPrivateResult(String node) throws Exception {

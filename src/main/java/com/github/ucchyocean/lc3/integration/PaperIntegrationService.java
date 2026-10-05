@@ -31,6 +31,7 @@ import java.util.concurrent.CompletionStage;
 /** Paper discovery/lifecycle adapter around the platform-independent runtime. */
 public final class PaperIntegrationService {
     public enum ChannelCreationResult { CREATED, EXISTS, REJECTED, UNAVAILABLE }
+    private static final Duration MAX_EXTERNAL_TRANSLATION_WAIT = Duration.ofSeconds(5);
     private record Pending(AcceptedMessage proposed, CompletableFuture<AcceptedMessage> completion) {}
     private static volatile PaperIntegrationService current;
     private final LunaChatBukkit plugin;
@@ -43,6 +44,7 @@ public final class PaperIntegrationService {
     private static final ThreadLocal<Boolean> SUPPRESS_TRANSLATION = new ThreadLocal<>();
     private final IntegrationRuntime runtime;
     private final PaperNetworkEdge networkEdge;
+    private final OrderedMessagePublisher outboundMessages;
     private volatile PaperTranslationDispatcher translation;
     private final PlayerTranslationPreferences translationPreferences;
     private final PlayerIgnorePreferences playerIgnorePreferences;
@@ -57,6 +59,8 @@ public final class PaperIntegrationService {
         dispatch = task -> Bukkit.getScheduler().runTask(plugin, task);
         logger = plugin.getLogger();
         LunaChatConfig config = plugin.getLunaChatConfig();
+        outboundMessages = new OrderedMessagePublisher(config.getIntegrationMaxPending(),
+                this::deliverOutboundMessage, logger::warning);
         translationPreferences = "network_edge".equals(config.getIntegrationRole())
                 ? PlayerTranslationPreferences.networkCache()
                 : PlayerTranslationPreferences.open(new java.io.File(plugin.getDataFolder(), "translation-preferences.yml"), logger);
@@ -91,6 +95,7 @@ public final class PaperIntegrationService {
             java.util.logging.Logger logger) {
         this.plugin = null; this.manager = manager; this.dispatch = dispatch; this.logger = logger;
         this.networkEdge = null;
+        this.outboundMessages = new OrderedMessagePublisher(256, this::deliverOutboundMessage, logger::warning);
         this.translation = null;
         this.translationPreferences = PlayerTranslationPreferences.inMemory();
         this.playerIgnorePreferences = PlayerIgnorePreferences.inMemory();
@@ -243,25 +248,64 @@ public final class PaperIntegrationService {
     }
 
     private void publishLocalMessage(AcceptedMessage message, String sourceLanguage, boolean networked) {
-        externalTranslation(message.content(), sourceLanguage).whenComplete((translations, failure) -> {
-            Map<String, String> variants = translations == null || failure != null ? Map.of() : translations;
-            if (failure != null) logger.warning("LunaChat external translation failed; sending original message ("
+        OrderedMessagePublisher.Reservation reservation =
+                outboundMessages.reserve(message, sourceLanguage, networked);
+        if (reservation == null) {
+            outboundMessages.publishOriginalOnSaturation(message, sourceLanguage, networked);
+            return;
+        }
+        try {
+            externalTranslation(message, sourceLanguage)
+                    .orTimeout(outboundTranslationWaitMillis(message.expiresAt(), Instant.now()),
+                            java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .whenComplete((translations, failure) -> {
+                        if (failure != null) {
+                            logger.warning("LunaChat external translation failed; sending original message ("
+                                    + failure.getClass().getSimpleName() + ").");
+                            outboundMessages.complete(reservation, Map.of());
+                        } else {
+                            outboundMessages.complete(reservation, translations);
+                        }
+                    });
+        } catch (RuntimeException failure) {
+            logger.warning("LunaChat external translation failed; sending original message ("
                     + failure.getClass().getSimpleName() + ").");
-            if (networked) {
-                if (networkEdge != null) networkEdge.offer(message, sourceLanguage, variants);
-            } else {
-                runtime.authorityGateway().accept(message, sourceLanguage, variants);
+            outboundMessages.complete(reservation, Map.of());
+        }
+    }
+
+    static long outboundTranslationWaitMillis(Instant expiresAt, Instant now) {
+        long untilExpiry = Math.max(0L, Duration.between(now, expiresAt).toMillis());
+        return Math.min(MAX_EXTERNAL_TRANSLATION_WAIT.toMillis(), untilExpiry);
+    }
+
+    private void deliverOutboundMessage(OrderedMessagePublisher.OutboundMessage outbound) {
+        if (outbound.networked()) {
+            if (networkEdge != null) {
+                networkEdge.offer(outbound.message(), outbound.sourceLanguage(), outbound.translations());
             }
-        });
+        } else {
+            runtime.authorityGateway().accept(outbound.message(), outbound.sourceLanguage(), outbound.translations());
+        }
     }
 
     private java.util.concurrent.CompletableFuture<Map<String, String>> externalTranslation(
-            String content, String sourceLanguage) {
-        if (plugin == null || translation == null || !plugin.getLunaChatConfig().isTranslationExternalEnabled()) {
+            AcceptedMessage message, String sourceLanguage) {
+        if (plugin == null) {
             return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
         }
-        LanguageTag target = plugin.getLunaChatConfig().getTranslationExternalTargetLanguage();
-        return translation.translateForExternalTarget(content, sourceLanguage, target)
+        return externalTranslation(runtime, translation, plugin.getLunaChatConfig().isTranslationExternalEnabled(),
+                plugin.getLunaChatConfig().getTranslationExternalTargetLanguage(), message, sourceLanguage);
+    }
+
+    static java.util.concurrent.CompletableFuture<Map<String, String>> externalTranslation(
+            IntegrationRuntime runtime, PaperTranslationDispatcher translation, boolean enabled,
+            LanguageTag target, AcceptedMessage message, String sourceLanguage) {
+        if (!enabled || translation == null || runtime == null || target == null
+                || !runtime.isExternalTranslationDemanded(message.channelId(), target.value())) {
+            return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
+        }
+        return translation.translateForExternalTarget(message.content(), sourceLanguage, target)
                 .thenApply(translated -> translated
                         .map(text -> Map.of(target.value(), text))
                         .orElseGet(Map::of));
@@ -569,6 +613,10 @@ public final class PaperIntegrationService {
         runtime.mutableStatus().update(NetworkState.READY, "AUTHORITY_CATALOG_SYNCHRONIZED");
     }
 
+    void applyExternalTranslationDemandSnapshot(Map<ChannelId, Set<String>> demands) {
+        runtime.replaceNetworkExternalTranslationDemandSnapshot(demands);
+    }
+
     void applyAuthoritySnapshot(com.github.ucchyocean.lunachat.core.network.AuthoritySnapshotCodec.Snapshot snapshot) {
         boolean defaultChanged = !authoritySettings.defaultChannel().equals(snapshot.settings().defaultChannel());
         manager.applyAuthoritySnapshot(snapshot);
@@ -625,6 +673,7 @@ public final class PaperIntegrationService {
     }
 
     public void stop() {
+        outboundMessages.close();
         if (plugin != null) Bukkit.getServicesManager().unregister(LunaChatIntegrationApi.class, runtime);
         if (networkEdge != null) networkEdge.close();
         if (translation != null) translation.close();

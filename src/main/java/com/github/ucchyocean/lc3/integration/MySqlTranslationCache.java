@@ -23,18 +23,26 @@ final class MySqlTranslationCache implements TranslationCache {
     private final MariaDbPoolDataSource pool;
     private final String tableName;
     private final int maximumSize;
+    private final int queryTimeoutSeconds;
 
     MySqlTranslationCache(String jdbcUrl, String username, String password, String tableName,
             int maximumSize, int poolSize) throws SQLException {
+        this(jdbcUrl, username, password, tableName, maximumSize, poolSize, 2000);
+    }
+
+    MySqlTranslationCache(String jdbcUrl, String username, String password, String tableName,
+            int maximumSize, int poolSize, int operationTimeoutMillis) throws SQLException {
         if (maximumSize < 0) throw new IllegalArgumentException("maximumSize must be >= 0");
         if (poolSize < 1 || poolSize > 64) throw new IllegalArgumentException("poolSize must be between 1 and 64");
+        if (operationTimeoutMillis < 1) throw new IllegalArgumentException("operationTimeoutMillis must be positive");
         this.tableName = validateTableName(tableName);
-        String validatedUrl = buildConnectionUrl(jdbcUrl, poolSize);
+        String validatedUrl = buildConnectionUrl(jdbcUrl, poolSize, operationTimeoutMillis);
         String validatedUsername = requireNonBlank(username, "username");
         if (password == null || password.isEmpty()) {
             throw new IllegalArgumentException("MySQL/MariaDB cache password environment variable is empty");
         }
         this.maximumSize = maximumSize;
+        this.queryTimeoutSeconds = Math.max(1, 1 + (operationTimeoutMillis - 1) / 1000);
         this.pool = new MariaDbPoolDataSource();
         try {
             pool.setUrl(validatedUrl);
@@ -54,6 +62,7 @@ final class MySqlTranslationCache implements TranslationCache {
                 + "` WHERE cache_key = ?";
         try (Connection connection = pool.getConnection();
                 PreparedStatement query = connection.prepareStatement(sql)) {
+            query.setQueryTimeout(queryTimeoutSeconds);
             query.setString(1, cacheKey(key));
             try (ResultSet result = query.executeQuery()) {
                 return result.next()
@@ -73,6 +82,7 @@ final class MySqlTranslationCache implements TranslationCache {
                 + "translated_text = ?, stored_at_ms = ?";
         try (Connection connection = pool.getConnection();
                 PreparedStatement insert = connection.prepareStatement(sql)) {
+            insert.setQueryTimeout(queryTimeoutSeconds);
             insert.setString(1, cacheKey(key));
             insert.setString(2, translatedText);
             insert.setLong(3, storedAtMillis);
@@ -91,10 +101,29 @@ final class MySqlTranslationCache implements TranslationCache {
         try (Connection connection = pool.getConnection();
                 PreparedStatement delete = connection.prepareStatement(
                         "DELETE FROM `" + tableName + "` WHERE cache_key = ?")) {
+            delete.setQueryTimeout(queryTimeoutSeconds);
             delete.setString(1, cacheKey(key));
             delete.executeUpdate();
         } catch (SQLException failure) {
             throw new IllegalStateException("Could not remove translation cache entry", failure);
+        }
+    }
+
+    @Override
+    public boolean removeIfUnchanged(Key key, Entry expected) {
+        String sql = "DELETE FROM `" + tableName + "` WHERE cache_key = ?"
+                + " AND CAST(translated_text AS BINARY) = CAST(? AS BINARY)"
+                + " AND stored_at_ms = ? AND matching_successes = ?";
+        try (Connection connection = pool.getConnection();
+                PreparedStatement delete = connection.prepareStatement(sql)) {
+            delete.setQueryTimeout(queryTimeoutSeconds);
+            delete.setString(1, cacheKey(key));
+            delete.setString(2, expected.translatedText());
+            delete.setLong(3, expected.storedAtMillis());
+            delete.setInt(4, expected.matchingSuccesses());
+            return delete.executeUpdate() == 1;
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not conditionally remove translation cache entry", failure);
         }
     }
 
@@ -106,16 +135,23 @@ final class MySqlTranslationCache implements TranslationCache {
                 + "KEY translation_cache_age (stored_at_ms)) ENGINE=InnoDB "
                 + "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci";
         try (Connection connection = pool.getConnection(); Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(queryTimeoutSeconds);
             statement.execute(create);
-            ensureMatchingSuccessesColumn(connection);
+            ensureMatchingSuccessesColumn(connection, tableName, queryTimeoutSeconds);
         }
     }
 
-    private void ensureMatchingSuccessesColumn(Connection connection) throws SQLException {
+    static void ensureMatchingSuccessesColumn(Connection connection, String tableName) throws SQLException {
+        ensureMatchingSuccessesColumn(connection, tableName, 2);
+    }
+
+    private static void ensureMatchingSuccessesColumn(Connection connection, String tableName,
+            int queryTimeoutSeconds) throws SQLException {
         boolean present = false;
         try (PreparedStatement columns = connection.prepareStatement(
                 "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
                         + "AND table_name = ? AND column_name = 'matching_successes'")) {
+            columns.setQueryTimeout(queryTimeoutSeconds);
             columns.setString(1, tableName);
             try (ResultSet result = columns.executeQuery()) {
                 present = result.next();
@@ -124,8 +160,29 @@ final class MySqlTranslationCache implements TranslationCache {
         if (!present) {
             // Existing entries are only one successful observation and must be reconfirmed.
             try (Statement statement = connection.createStatement()) {
+                statement.setQueryTimeout(queryTimeoutSeconds);
                 statement.execute("ALTER TABLE `" + tableName
                         + "` ADD COLUMN matching_successes INT NOT NULL DEFAULT 1");
+            } catch (SQLException migrationFailure) {
+                try {
+                    if (hasMatchingSuccessesColumn(connection, tableName, queryTimeoutSeconds)) return;
+                } catch (SQLException verificationFailure) {
+                    migrationFailure.addSuppressed(verificationFailure);
+                }
+                throw migrationFailure;
+            }
+        }
+    }
+
+    private static boolean hasMatchingSuccessesColumn(Connection connection, String tableName,
+            int queryTimeoutSeconds) throws SQLException {
+        try (PreparedStatement columns = connection.prepareStatement(
+                "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
+                        + "AND table_name = ? AND column_name = 'matching_successes'")) {
+            columns.setQueryTimeout(queryTimeoutSeconds);
+            columns.setString(1, tableName);
+            try (ResultSet result = columns.executeQuery()) {
+                return result.next();
             }
         }
     }
@@ -141,15 +198,18 @@ final class MySqlTranslationCache implements TranslationCache {
         if (maximumSize == 0) return;
         try (PreparedStatement evict = connection.prepareStatement(
                 "DELETE FROM `" + tableName + "` ORDER BY stored_at_ms ASC LIMIT ?")) {
+            evict.setQueryTimeout(queryTimeoutSeconds);
             // Keep the newest maximumSize entries by deleting only the excess oldest rows.
-            try (Statement count = connection.createStatement();
-                    ResultSet rows = count.executeQuery("SELECT COUNT(*) FROM `" + tableName + "`")) {
-                if (!rows.next()) return;
-                long total = rows.getLong(1);
-                long excess = total - maximumSize;
-                if (excess <= 0) return;
-                evict.setLong(1, excess);
-                evict.executeUpdate();
+            try (Statement count = connection.createStatement()) {
+                count.setQueryTimeout(queryTimeoutSeconds);
+                try (ResultSet rows = count.executeQuery("SELECT COUNT(*) FROM `" + tableName + "`")) {
+                    if (!rows.next()) return;
+                    long total = rows.getLong(1);
+                    long excess = total - maximumSize;
+                    if (excess <= 0) return;
+                    evict.setLong(1, excess);
+                    evict.executeUpdate();
+                }
             }
         }
     }
@@ -163,15 +223,53 @@ final class MySqlTranslationCache implements TranslationCache {
     }
 
     private static String buildConnectionUrl(String jdbcUrl, int poolSize) {
+        return buildConnectionUrl(jdbcUrl, poolSize, 2000);
+    }
+
+    static String buildConnectionUrl(String jdbcUrl, int poolSize, int operationTimeoutMillis) {
         String url = jdbcUrl == null ? "" : jdbcUrl.trim();
         if (!url.regionMatches(true, 0, "jdbc:mariadb://", 0, "jdbc:mariadb://".length())) {
             throw new IllegalArgumentException("MySQL/MariaDB cache jdbc-url must use jdbc:mariadb://");
         }
         if (poolSize < 1 || poolSize > 64) throw new IllegalArgumentException("poolSize must be between 1 and 64");
+        if (operationTimeoutMillis < 1) throw new IllegalArgumentException("operationTimeoutMillis must be positive");
         rejectCredentialOptions(url);
+        rejectAuthorityUserInfo(url);
+        url = boundedTimeoutOption(url, "connectTimeout", operationTimeoutMillis);
+        url = boundedTimeoutOption(url, "socketTimeout", operationTimeoutMillis);
         String separator = !url.contains("?") ? "?"
                 : (url.endsWith("?") || url.endsWith("&") ? "" : "&");
         return url + separator + "maxPoolSize=" + poolSize + "&minPoolSize=1&registerJmxPool=false";
+    }
+
+    private static String boundedTimeoutOption(String url, String name, int timeoutMillis) {
+        int queryStart = url.indexOf('?');
+        String prefix = queryStart < 0 ? url : url.substring(0, queryStart);
+        String query = queryStart < 0 ? "" : url.substring(queryStart + 1);
+        java.util.ArrayList<String> parameters = new java.util.ArrayList<>();
+        if (!query.isEmpty()) java.util.Collections.addAll(parameters, query.split("&", -1));
+        int match = -1;
+        int boundedTimeout = timeoutMillis;
+        for (int index = 0; index < parameters.size(); index++) {
+            String[] parts = parameters.get(index).split("=", 2);
+            if (!parts[0].equalsIgnoreCase(name)) continue;
+            if (match >= 0) throw new IllegalArgumentException("Duplicate JDBC " + name + " option");
+            match = index;
+            int configuredTimeout;
+            try {
+                configuredTimeout = Integer.parseInt(parts.length == 1 ? "" : parts[1]);
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException("JDBC " + name + " must be a millisecond value", invalid);
+            }
+            if (configuredTimeout < 0) {
+                throw new IllegalArgumentException("JDBC " + name + " must not be negative");
+            }
+            boundedTimeout = configuredTimeout == 0 ? timeoutMillis : Math.min(configuredTimeout, timeoutMillis);
+        }
+        String option = name + "=" + boundedTimeout;
+        if (match >= 0) parameters.set(match, option);
+        else parameters.add(option);
+        return prefix + "?" + String.join("&", parameters);
     }
 
     private static String requireNonBlank(String value, String setting) {
@@ -185,11 +283,28 @@ final class MySqlTranslationCache implements TranslationCache {
         int queryStart = jdbcUrl.indexOf('?');
         if (queryStart < 0 || queryStart == jdbcUrl.length() - 1) return;
         for (String parameter : jdbcUrl.substring(queryStart + 1).split("&")) {
-            String name = parameter.split("=", 2)[0].toLowerCase(Locale.ROOT);
-            if (name.equals("user") || name.equals("username") || name.equals("password")
-                    || name.equals("maxpoolsize") || name.equals("minpoolsize")) {
+            String name = parameter.split("=", 2)[0].toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            boolean credential = name.equals("user") || name.equals("username")
+                    || name.contains("key") || name.contains("token") || name.contains("secret")
+                    || name.contains("password") || name.contains("credential") || name.contains("auth")
+                    || name.contains("signature");
+            boolean poolSetting = name.equals("maxpoolsize") || name.equals("minpoolsize")
+                    || name.equals("registerjmxpool");
+            if (credential || poolSetting) {
                 throw new IllegalArgumentException("Do not put credentials or pool options in jdbc-url");
             }
+        }
+    }
+
+    private static void rejectAuthorityUserInfo(String jdbcUrl) {
+        try {
+            java.net.URI uri = java.net.URI.create(jdbcUrl.substring("jdbc:".length()));
+            if (uri.getRawUserInfo() != null) {
+                throw new IllegalArgumentException("Do not put credentials in jdbc-url authority userinfo");
+            }
+        } catch (IllegalArgumentException invalid) {
+            if (invalid.getMessage() != null && invalid.getMessage().contains("credentials")) throw invalid;
+            throw new IllegalArgumentException("MySQL/MariaDB cache jdbc-url is invalid", invalid);
         }
     }
 

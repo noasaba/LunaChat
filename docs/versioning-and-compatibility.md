@@ -4,9 +4,9 @@ The independently managed versions are:
 
 | Surface | Current | Rule |
 | --- | --- | --- |
-| Product/plugins | `4.0.36-SNAPSHOT` | SemVer; Paper/Velocity released together |
-| Public Integration API | `1.3.0` | SemVer and binary compatibility within a major |
-| LCN wire | `14` | exact match; mixed incompatible versions fail closed |
+| Product/plugins | `4.0.37-SNAPSHOT` | SemVer; Paper/Velocity released together |
+| Public Integration API | `1.4.0` | SemVer and binary compatibility within a major |
+| LCN wire | `16` | exact match; mixed incompatible versions fail closed |
 | Velocity network config | `2` | sequential, line-preserving migration; reject future version |
 | Velocity channel data | `2` | machine-managed state migration; reject future schema |
 | Velocity membership data | `1` (`LCM1`) | binary machine state; fail closed on corruption |
@@ -30,6 +30,15 @@ API `1.3.0` adds `AcceptedMessageContext` and
 `MessageGateway.observeAcceptedMessageContexts(Consumer)`. Existing message
 observers remain supported. Contexts carry the accepted message, source
 language, and immutable precomputed translations keyed by target language.
+
+API `1.4.0` adds an optional `updateExternalTranslationDemand` signal. Bridge
+integrations can declare target languages for stable channel IDs, and Paper
+translates outbound variants only for channels with an active demand. Older
+integrations that do not send this signal continue to relay original text.
+Wire 15 transports the authenticated external-translation demand snapshot from
+Velocity to Paper. Wire 16 adds empty `PRIVATE_REQUEST` frames for opening
+`/tell` reply state without sending a message; Paper and Velocity must upgrade
+together for that behavior.
 
 Plugin metadata and Paper artifact version come from Maven filtering. Do not
 hand-edit a second Paper version. LCN1's magic (`LCN1`) and wire number are not

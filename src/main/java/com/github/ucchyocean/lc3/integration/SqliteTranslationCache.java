@@ -15,21 +15,31 @@ final class SqliteTranslationCache implements TranslationCache {
     private static final String COLUMNS = "source_text, source_language, target_language, provider, model, prompt_version";
     private final Connection connection;
     private final int maximumSize;
+    private final int queryTimeoutSeconds;
 
     SqliteTranslationCache(File file, int maximumSize) throws SQLException {
+        this(file, maximumSize, 2000);
+    }
+
+    SqliteTranslationCache(File file, int maximumSize, int operationTimeoutMillis) throws SQLException {
         if (maximumSize < 0) throw new IllegalArgumentException("maximumSize must be >= 0");
+        if (operationTimeoutMillis < 1) throw new IllegalArgumentException("operationTimeoutMillis must be positive");
         File parent = file.getAbsoluteFile().getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
             throw new SQLException("Could not create translation cache directory");
         }
         this.maximumSize = maximumSize;
+        this.queryTimeoutSeconds = Math.max(1, 1 + (operationTimeoutMillis - 1) / 1000);
         try {
             Class.forName("org.sqlite.JDBC");
             connection = DriverManager.getConnection("jdbc:sqlite:" + file.getAbsolutePath());
             try (Statement statement = connection.createStatement()) {
-                statement.execute("PRAGMA busy_timeout = 5000");
+                statement.execute("PRAGMA busy_timeout = " + operationTimeoutMillis);
+                statement.setQueryTimeout(queryTimeoutSeconds);
                 statement.execute("PRAGMA journal_mode = WAL");
+                statement.setQueryTimeout(queryTimeoutSeconds);
                 statement.execute("PRAGMA synchronous = NORMAL");
+                statement.setQueryTimeout(queryTimeoutSeconds);
                 statement.execute("CREATE TABLE IF NOT EXISTS translation_cache ("
                         + "source_text TEXT NOT NULL, source_language TEXT NOT NULL, target_language TEXT NOT NULL, "
                         + "provider TEXT NOT NULL, model TEXT NOT NULL, prompt_version TEXT NOT NULL, "
@@ -37,6 +47,7 @@ final class SqliteTranslationCache implements TranslationCache {
                         + "matching_successes INTEGER NOT NULL DEFAULT 1, "
                         + "PRIMARY KEY (" + COLUMNS + "))");
                 ensureMatchingSuccessesColumn(statement);
+                statement.setQueryTimeout(queryTimeoutSeconds);
                 statement.execute("CREATE INDEX IF NOT EXISTS translation_cache_age "
                         + "ON translation_cache (stored_at_ms)");
             }
@@ -50,6 +61,7 @@ final class SqliteTranslationCache implements TranslationCache {
     public synchronized Entry get(Key key) {
         String sql = "SELECT translated_text, stored_at_ms, matching_successes FROM translation_cache WHERE " + predicates();
         try (PreparedStatement query = connection.prepareStatement(sql)) {
+            query.setQueryTimeout(queryTimeoutSeconds);
             bindKey(query, key);
             try (ResultSet result = query.executeQuery()) {
                 return result.next() ? new Entry(result.getString(1), result.getLong(2), result.getInt(3)) : null;
@@ -68,6 +80,7 @@ final class SqliteTranslationCache implements TranslationCache {
                 + "THEN translation_cache.matching_successes + 1 ELSE 1 END, "
                 + "translated_text = excluded.translated_text, stored_at_ms = excluded.stored_at_ms";
         try (PreparedStatement insert = connection.prepareStatement(sql)) {
+            insert.setQueryTimeout(queryTimeoutSeconds);
             bindKey(insert, key);
             insert.setString(7, translatedText);
             insert.setLong(8, storedAtMillis);
@@ -82,10 +95,27 @@ final class SqliteTranslationCache implements TranslationCache {
     public synchronized void remove(Key key) {
         try (PreparedStatement delete = connection.prepareStatement(
                 "DELETE FROM translation_cache WHERE " + predicates())) {
+            delete.setQueryTimeout(queryTimeoutSeconds);
             bindKey(delete, key);
             delete.executeUpdate();
         } catch (SQLException failure) {
             throw new IllegalStateException("Could not remove translation cache entry", failure);
+        }
+    }
+
+    @Override
+    public synchronized boolean removeIfUnchanged(Key key, Entry expected) {
+        String sql = "DELETE FROM translation_cache WHERE " + predicates()
+                + " AND translated_text = ? AND stored_at_ms = ? AND matching_successes = ?";
+        try (PreparedStatement delete = connection.prepareStatement(sql)) {
+            delete.setQueryTimeout(queryTimeoutSeconds);
+            bindKey(delete, key);
+            delete.setString(7, expected.translatedText());
+            delete.setLong(8, expected.storedAtMillis());
+            delete.setInt(9, expected.matchingSuccesses());
+            return delete.executeUpdate() == 1;
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not conditionally remove translation cache entry", failure);
         }
     }
 
@@ -123,6 +153,7 @@ final class SqliteTranslationCache implements TranslationCache {
         try (PreparedStatement evict = connection.prepareStatement(
                 "DELETE FROM translation_cache WHERE rowid NOT IN "
                         + "(SELECT rowid FROM translation_cache ORDER BY stored_at_ms DESC, rowid DESC LIMIT ?)")) {
+            evict.setQueryTimeout(queryTimeoutSeconds);
             evict.setInt(1, maximumSize);
             evict.executeUpdate();
         }

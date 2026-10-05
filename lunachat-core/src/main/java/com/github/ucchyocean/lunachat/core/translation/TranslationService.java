@@ -7,8 +7,11 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -63,12 +66,31 @@ public final class TranslationService implements AutoCloseable {
             return status == TranslationResult.Status.TRANSLATED;
         }
     }
+    private static final class Flight {
+        private final long deadlineNanos;
+        private final CompletableFuture<Outcome> result = new CompletableFuture<>();
+        private volatile FutureTask<Void> worker;
+        private volatile ScheduledFuture<?> deadlineTask;
+
+        Flight(long deadlineNanos) { this.deadlineNanos = deadlineNanos; }
+
+        void setWorker(FutureTask<Void> value) {
+            worker = value;
+            if (result.isDone()) value.cancel(false);
+        }
+
+        void setDeadlineTask(ScheduledFuture<?> value) {
+            deadlineTask = value;
+            if (result.isDone()) value.cancel(false);
+        }
+    }
     private final TranslationProvider provider;
     private final Config config;
     private final TranslationCache cache;
     private final ThreadPoolExecutor executor;
     private final Semaphore concurrency;
-    private final ConcurrentHashMap<Key, CompletableFuture<Outcome>> inFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Key, Flight> inFlight = new ConcurrentHashMap<>();
+    private final ScheduledThreadPoolExecutor deadlineExecutor;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Object guard = new Object();
     private double rateTokens;
@@ -94,6 +116,13 @@ public final class TranslationService implements AutoCloseable {
         this.executor = new ThreadPoolExecutor(config.executorThreads(), config.executorThreads(), 0L,
                 TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(config.queueCapacity()), factory,
                 new ThreadPoolExecutor.AbortPolicy());
+        ThreadFactory deadlineFactory = task -> {
+            Thread thread = new Thread(task, "lunachat-translation-deadline");
+            thread.setDaemon(true);
+            return thread;
+        };
+        this.deadlineExecutor = new ScheduledThreadPoolExecutor(1, deadlineFactory);
+        this.deadlineExecutor.setRemoveOnCancelPolicy(true);
     }
 
     public TranslationService(TranslationProvider provider) {
@@ -116,21 +145,61 @@ public final class TranslationService implements AutoCloseable {
         String normalized = normalize(request.text());
         Key key = new Key(normalized, request.sourceLanguage(), request.targetLanguage(), request.profile());
 
-        CompletableFuture<Outcome> flight = new CompletableFuture<>();
-        CompletableFuture<Outcome> existing = inFlight.putIfAbsent(key, flight);
-        if (existing != null) return forRequest(existing, request.text());
+        long timeoutNanos = config.timeout().toNanos();
+        Flight flight = new Flight(System.nanoTime() + timeoutNanos);
+        Flight existing = inFlight.putIfAbsent(key, flight);
+        if (existing != null) return forRequest(existing.result, request.text());
 
         TranslationRequest normalizedRequest = new TranslationRequest(normalized, request.sourceLanguage(),
                 request.targetLanguage(), request.profile());
+        FutureTask<Void> worker = new FutureTask<>(() -> {
+            try {
+                translateOnWorker(key, normalizedRequest, flight);
+            } finally {
+                inFlight.remove(key, flight);
+            }
+            return null;
+        });
+        flight.setWorker(worker);
         try {
-            executor.execute(() -> translateOnWorker(key, normalizedRequest, flight));
+            flight.setDeadlineTask(deadlineExecutor.schedule(() -> expire(key, flight),
+                    timeoutNanos, TimeUnit.NANOSECONDS));
+        } catch (RejectedExecutionException stopped) {
+            finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED));
+            inFlight.remove(key, flight);
+            return forRequest(flight.result, request.text());
+        }
+        if (flight.result.isDone()) {
+            executor.remove(worker);
+            worker.cancel(false);
+            inFlight.remove(key, flight);
+            return forRequest(flight.result, request.text());
+        }
+        try {
+            executor.execute(worker);
+            if (flight.result.isDone() && worker.isCancelled()) {
+                executor.remove(worker);
+                inFlight.remove(key, flight);
+            }
         } catch (RejectedExecutionException full) {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_OVERLOADED));
+            inFlight.remove(key, flight);
         }
-        return forRequest(flight, request.text());
+        return forRequest(flight.result, request.text());
     }
 
-    private void translateOnWorker(Key key, TranslationRequest request, CompletableFuture<Outcome> flight) {
+    private void expire(Key key, Flight flight) {
+        if (!finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_TIMEOUT))) return;
+        FutureTask<Void> worker = flight.worker;
+        if (worker != null) {
+            boolean removed = executor.remove(worker);
+            worker.cancel(true);
+            if (removed) inFlight.remove(key, flight);
+        }
+    }
+
+    private void translateOnWorker(Key key, TranslationRequest request, Flight flight) {
+        if (flight.result.isDone()) return;
         if (closed.get()) {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED));
             return;
@@ -146,6 +215,7 @@ public final class TranslationService implements AutoCloseable {
                 // A cache outage must not prevent a provider translation.
             }
         }
+        if (flight.result.isDone()) return;
         if (cached != null) {
             long ttlMillis = config.cacheTtl().toMillis();
             if (ttlMillis == 0 || System.currentTimeMillis() - cached.storedAtMillis() < ttlMillis) {
@@ -154,9 +224,10 @@ public final class TranslationService implements AutoCloseable {
                     return;
                 }
             } else {
-                try { cache.remove(cacheKey); } catch (RuntimeException ignored) {}
+                try { cache.removeIfUnchanged(cacheKey, cached); } catch (RuntimeException ignored) {}
             }
         }
+        if (flight.result.isDone()) return;
         if (!concurrency.tryAcquire()) {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_OVERLOADED));
             return;
@@ -171,13 +242,19 @@ public final class TranslationService implements AutoCloseable {
             if (stage == null) throw new IllegalStateException("provider returned null stage");
             String translated;
             try {
-                translated = stage.toCompletableFuture().get(config.timeout().toNanos(), TimeUnit.NANOSECONDS);
+                long remainingNanos = flight.deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0L) return;
+                translated = stage.toCompletableFuture().get(remainingNanos, TimeUnit.NANOSECONDS);
             } catch (TimeoutException timeout) {
                 stage.toCompletableFuture().cancel(true);
                 recordFailure();
                 finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_TIMEOUT));
                 return;
+            } catch (InterruptedException interrupted) {
+                stage.toCompletableFuture().cancel(true);
+                throw interrupted;
             }
+            if (flight.result.isDone()) return;
             if (translated == null || normalize(translated).isEmpty()) {
                 throw new IllegalStateException("provider returned an empty translation");
             }
@@ -189,6 +266,8 @@ public final class TranslationService implements AutoCloseable {
                     // A cache write failure must not discard a successful translation.
                 }
             }
+            // The independent deadline task completes the request if a cache write stalls.
+            // Do not replace that timeout with a late result after the write eventually returns.
             finish(key, flight, new Outcome(translated, TranslationResult.Status.TRANSLATED));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -243,8 +322,13 @@ public final class TranslationService implements AutoCloseable {
         }
     }
 
-    private void finish(Key key, CompletableFuture<Outcome> flight, Outcome outcome) {
-        if (flight.complete(outcome)) inFlight.remove(key, flight);
+    private boolean finish(Key key, Flight flight, Outcome outcome) {
+        boolean completed = flight.result.complete(outcome);
+        if (completed) {
+            ScheduledFuture<?> deadlineTask = flight.deadlineTask;
+            if (deadlineTask != null) deadlineTask.cancel(false);
+        }
+        return completed;
     }
 
     private CompletableFuture<TranslationResult> forRequest(CompletableFuture<Outcome> flight, String original) {
@@ -258,8 +342,13 @@ public final class TranslationService implements AutoCloseable {
     }
 
     private static TranslationCache.Key cacheKey(Key key) {
+        String promptVersion = key.profile().promptVersion();
+        String namespace = key.profile().cacheNamespace();
+        if (!namespace.isEmpty()) {
+            promptVersion += "#cache-namespace[" + namespace.length() + "]:" + namespace;
+        }
         return new TranslationCache.Key(key.text(), key.source().value(), key.target().value(),
-                key.profile().provider(), key.profile().model(), key.profile().promptVersion());
+                key.profile().provider(), key.profile().model(), promptVersion);
     }
 
     private static String normalize(String text) {
@@ -284,8 +373,14 @@ public final class TranslationService implements AutoCloseable {
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
         executor.shutdownNow();
-        inFlight.forEach((key, future) -> finish(key, future,
+        deadlineExecutor.shutdownNow();
+        inFlight.forEach((key, flight) -> finish(key, flight,
                 new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED)));
-        cache.close();
+        inFlight.clear();
+        Thread closer = new Thread(() -> {
+            try { cache.close(); } catch (RuntimeException ignored) {}
+        }, "lunachat-translation-cache-close");
+        closer.setDaemon(true);
+        closer.start();
     }
 }

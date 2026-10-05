@@ -23,6 +23,13 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -197,6 +204,78 @@ public class PaperTranslationDispatcherTest {
                 "jdbc:mariadb://db.example/lunachat", "user", "password", "cache-table; DROP TABLE x", 100, 4));
         assertThrows(IllegalArgumentException.class, () -> new MySqlTranslationCache(
                 "jdbc:mariadb://db.example/lunachat?password=leaked", "user", "password", "cache_table", 100, 4));
+        assertThrows(IllegalArgumentException.class, () -> new MySqlTranslationCache(
+                "jdbc:mariadb://db.example/lunachat?api-key=leaked", "user", "password", "cache_table", 100, 4));
+        assertThrows(IllegalArgumentException.class, () -> new MySqlTranslationCache(
+                "jdbc:mariadb://db.example/lunachat?access_token=leaked", "user", "password", "cache_table", 100, 4));
+        assertThrows(IllegalArgumentException.class, () -> MySqlTranslationCache.buildConnectionUrl(
+                "jdbc:mariadb://cache-user:cache-password@db.example/lunachat", 4, 2000));
+    }
+
+    @Test
+    public void mysqlCacheBoundsConnectionAndSocketTimeoutsWithoutLosingNonSecretRoutingOptions() {
+        String bounded = MySqlTranslationCache.buildConnectionUrl(
+                "jdbc:mariadb://db.example/lunachat?sslMode=verify-full&socketTimeout=9000&deployment=blue",
+                4, 1500);
+        assertTrue(bounded.contains("connectTimeout=1500"));
+        assertTrue(bounded.contains("socketTimeout=1500"));
+        assertTrue(bounded.contains("sslMode=verify-full"));
+        assertTrue(bounded.contains("deployment=blue"));
+
+        String tighterUserBound = MySqlTranslationCache.buildConnectionUrl(
+                "jdbc:mariadb://db.example/lunachat?connectTimeout=250&socketTimeout=100", 4, 1500);
+        assertTrue(tighterUserBound.contains("connectTimeout=250"));
+        assertTrue(tighterUserBound.contains("socketTimeout=100"));
+    }
+
+    @Test
+    public void endpointCacheNamespaceIncludesRoutingQueryAndExcludesCredentialValues() {
+        String first = PaperTranslationDispatcher.endpointCacheNamespace(
+                "https://gateway.example/v1?deployment=blue&api_key=secret-one");
+        String sameDeployment = PaperTranslationDispatcher.endpointCacheNamespace(
+                "https://gateway.example/v1?api_key=secret-two&deployment=blue");
+        String differentDeployment = PaperTranslationDispatcher.endpointCacheNamespace(
+                "https://gateway.example/v1?deployment=green&api_key=secret-one");
+
+        assertEquals(first, sameDeployment);
+        assertNotEquals(first, differentDeployment);
+        assertFalse(first.contains("secret-one"));
+        assertFalse(first.contains("blue"));
+    }
+
+    @Test
+    public void concurrentMysqlMigrationTreatsAColumnCreatedByAnotherPaperAsSuccess() throws Exception {
+        AtomicInteger schemaChecks = new AtomicInteger();
+        AtomicInteger alterAttempts = new AtomicInteger();
+        ResultSet columns = proxy(ResultSet.class, (method, args) -> switch (method.getName()) {
+            case "next" -> schemaChecks.incrementAndGet() >= 2;
+            case "close" -> null;
+            default -> defaultValue(method.getReturnType());
+        });
+        PreparedStatement query = proxy(PreparedStatement.class, (method, args) -> switch (method.getName()) {
+            case "executeQuery" -> columns;
+            case "setString", "setQueryTimeout", "close" -> null;
+            default -> defaultValue(method.getReturnType());
+        });
+        Statement alter = proxy(Statement.class, (method, args) -> switch (method.getName()) {
+            case "execute" -> {
+                alterAttempts.incrementAndGet();
+                throw new SQLException("Duplicate column name 'matching_successes'", "42S21", 1060);
+            }
+            case "setQueryTimeout", "close" -> null;
+            default -> defaultValue(method.getReturnType());
+        });
+        Connection connection = proxy(Connection.class, (method, args) -> switch (method.getName()) {
+            case "prepareStatement" -> query;
+            case "createStatement" -> alter;
+            case "close" -> null;
+            default -> defaultValue(method.getReturnType());
+        });
+
+        MySqlTranslationCache.ensureMatchingSuccessesColumn(connection, "translation_cache");
+
+        assertEquals(2, schemaChecks.get());
+        assertEquals(1, alterAttempts.get());
     }
 
     @Test
@@ -564,6 +643,25 @@ public class PaperTranslationDispatcherTest {
                 config.getTranslationAllowedLanguages());
         assertEquals("A region-specific client locale should collapse to its permitted base language",
                 LanguageTag.of("fr"), PaperTranslationDispatcher.selectedLanguage(
-                        java.util.Optional.empty(), "fr_fr", config.getTranslationAllowedLanguages()));
+                java.util.Optional.empty(), "fr_fr", config.getTranslationAllowedLanguages()));
+    }
+
+    @FunctionalInterface
+    private interface ProxyInvocation {
+        Object invoke(Method method, Object[] args) throws Throwable;
+    }
+
+    private static <T> T proxy(Class<T> type, ProxyInvocation invocation) {
+        return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
+                (instance, method, args) -> invocation.invoke(method, args == null ? new Object[0] : args)));
+    }
+
+    private static Object defaultValue(Class<?> type) {
+        if (type == boolean.class) return false;
+        if (type == int.class) return 0;
+        if (type == long.class) return 0L;
+        if (type == double.class) return 0d;
+        if (type == float.class) return 0f;
+        return null;
     }
 }

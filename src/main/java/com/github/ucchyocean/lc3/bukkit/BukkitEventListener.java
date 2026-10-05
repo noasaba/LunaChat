@@ -146,6 +146,7 @@ public class BukkitEventListener implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
+        com.github.ucchyocean.lc3.command.DataMaps.clearPrivateReply(player.getUniqueId());
         com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
                 com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
         if (integration != null) integration.playerDisconnected(player.getUniqueId());

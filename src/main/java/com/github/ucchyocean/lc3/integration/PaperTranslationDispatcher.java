@@ -27,6 +27,9 @@ import java.net.http.HttpClient;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -36,7 +39,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Collection;
 import java.util.Optional;
+import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.TreeMap;
 import java.util.function.Function;
@@ -47,6 +52,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     private static final int MAX_PENDING_DELIVERIES = 128;
     private static final int MAX_DELIVERIES_PER_TICK = 64;
     private static final AtomicInteger PENDING_DELIVERIES = new AtomicInteger();
+    private static final AtomicLong OVERFLOW_FALLBACKS = new AtomicLong();
+    private static final AtomicLong LAST_QUEUE_WARNING_NANOS = new AtomicLong();
     private static final ConcurrentHashMap<java.util.UUID, DeliveryQueue> DELIVERY_QUEUES = new ConcurrentHashMap<>();
 
     record TranslationCacheCapacities(int inMemoryMaximumSize, int persistentMaximumSize) {}
@@ -76,11 +83,13 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             new EnumMap<>(TranslationResult.Status.class);
     private volatile TranslationPhraseBook phraseBook;
 
-    private record DeliveryAction(Runnable action, boolean counted) {}
+    private record DeliveryAction(Runnable action) {}
 
     private static final class DeliveryQueue {
         private long issued;
         private long next;
+        private int outstanding;
+        private boolean abandoned;
         private final TreeMap<Long, DeliveryAction> ready = new TreeMap<>();
         private final Deque<DeliveryAction> pending = new ArrayDeque<>();
         private boolean drainScheduled;
@@ -90,24 +99,20 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         private final Player recipient;
         private final DeliveryQueue queue;
         private final long sequence;
-        private final boolean translationAllowed;
         private boolean completed;
 
-        private DeliverySlot(Player recipient, DeliveryQueue queue, long sequence, boolean translationAllowed) {
+        private DeliverySlot(Player recipient, DeliveryQueue queue, long sequence) {
             this.recipient = recipient;
             this.queue = queue;
             this.sequence = sequence;
-            this.translationAllowed = translationAllowed;
         }
-
-        boolean translationAllowed() { return translationAllowed; }
 
         void complete(Runnable action) {
             boolean shouldSchedule = false;
             synchronized (queue) {
-                if (completed) return;
+                if (completed || queue.abandoned) return;
                 completed = true;
-                queue.ready.put(sequence, new DeliveryAction(action, translationAllowed));
+                queue.ready.put(sequence, new DeliveryAction(action));
                 while (queue.ready.containsKey(queue.next)) {
                     queue.pending.addLast(queue.ready.remove(queue.next++));
                 }
@@ -178,7 +183,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 case "openai" -> {
                     String key = environment(config.getTranslationOpenAiKeyEnv(), environmentLookup);
                     model = runtimeStatus.model();
-                    provider = OpenAiCompatibleTranslationProvider.openAi(client, key, model, timeout);
+                    provider = OpenAiCompatibleTranslationProvider.openAi(client, key, model, timeout,
+                            config.getTranslationMaximumOutputTokens());
                 }
                 case "gemini" -> {
                     String key = environment(config.getTranslationGeminiKeyEnv(), environmentLookup);
@@ -188,19 +194,22 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 case "deepseek" -> {
                     String key = environment(config.getTranslationDeepSeekKeyEnv(), environmentLookup);
                     model = runtimeStatus.model();
-                    provider = OpenAiCompatibleTranslationProvider.deepSeek(client, key, model, timeout);
+                    provider = OpenAiCompatibleTranslationProvider.deepSeek(client, key, model, timeout,
+                            config.getTranslationMaximumOutputTokens());
                 }
                 case "ollama" -> {
                     model = runtimeStatus.model();
                     provider = OpenAiCompatibleTranslationProvider.ollama(client,
-                            config.getTranslationOllamaBaseUrl(), model, timeout);
+                            config.getTranslationOllamaBaseUrl(), model, timeout,
+                            config.getTranslationMaximumOutputTokens());
                 }
                 case "openai-compatible" -> {
                     model = runtimeStatus.model();
                     String key = environment(config.getTranslationCompatibleKeyEnv(), environmentLookup);
                     provider = new OpenAiCompatibleTranslationProvider(client,
                             URI.create(config.getTranslationCompatibleBaseUrl()),
-                            key, model, Map.of(), timeout);
+                            key, model, Map.of(), timeout, config.getTranslationMaximumOutputTokens(),
+                            config.getTranslationCompatibleOutputTokenParameter());
                 }
                 default -> {
                     logger.warning("LunaChat translation is enabled but provider is unknown; messages remain untranslated.");
@@ -240,7 +249,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             logger.info("LunaChat translation enabled: provider=" + providerId + ", model=" + model
                     + " (credentials " + runtimeStatus.credentialStatus() + ")");
             return new PaperTranslationDispatcher(config, service,
-                    new TranslationProfile(providerId, model, translationPromptVersion(providerId)),
+                    new TranslationProfile(providerId, model, translationPromptVersion(providerId),
+                            translationCacheNamespace(providerId, config)),
                     phraseBook, preferences, logger);
         } catch (RuntimeException invalid) {
             logger.warning("LunaChat translation could not initialize; messages remain untranslated ("
@@ -382,6 +392,59 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         return "gemini".equals(provider) ? "lunachat-gemini-translation-v2" : "lunachat-translation-v1";
     }
 
+    static String translationCacheNamespace(String provider, LunaChatConfig config) {
+        String endpoint = switch (provider) {
+            case "ollama" -> config.getTranslationOllamaBaseUrl();
+            case "openai-compatible" -> config.getTranslationCompatibleBaseUrl();
+            default -> "";
+        };
+        if (endpoint.isBlank()) return "";
+        return endpointCacheNamespace(endpoint);
+    }
+
+    static String endpointCacheNamespace(String endpoint) {
+        try {
+            URI uri = URI.create(endpoint.strip()).normalize();
+            String scheme = uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+            String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+            int port = uri.getPort();
+            if (("https".equals(scheme) && port == 443) || ("http".equals(scheme) && port == 80)) port = -1;
+            String path = uri.getRawPath();
+            if (path == null || path.isEmpty()) path = "/";
+            while (path.length() > 1 && path.endsWith("/")) path = path.substring(0, path.length() - 1);
+            String safeQuery = safeEndpointQuery(uri.getRawQuery());
+            String identity = scheme + "://" + host + (port < 0 ? "" : ":" + port) + path
+                    + (safeQuery.isEmpty() ? "" : "?" + safeQuery);
+            return "endpoint-sha256-" + HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8)));
+        } catch (IllegalArgumentException invalidEndpoint) {
+            return "endpoint-unavailable";
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is not available", impossible);
+        }
+    }
+
+    private static String safeEndpointQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.isBlank()) return "";
+        java.util.ArrayList<String> safeParameters = new java.util.ArrayList<>();
+        for (String parameter : rawQuery.split("&")) {
+            String[] pair = parameter.split("=", 2);
+            String decodedName;
+            try {
+                decodedName = java.net.URLDecoder.decode(pair[0], StandardCharsets.UTF_8)
+                        .toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            } catch (IllegalArgumentException malformedName) {
+                continue;
+            }
+            if (decodedName.contains("key") || decodedName.contains("token") || decodedName.contains("secret")
+                    || decodedName.contains("password") || decodedName.contains("credential")
+                    || decodedName.contains("signature") || decodedName.contains("auth")) continue;
+            safeParameters.add(parameter);
+        }
+        java.util.Collections.sort(safeParameters);
+        return String.join("&", safeParameters);
+    }
+
     static TranslationCacheCapacities translationCacheCapacities(LunaChatConfig config) {
         if (!config.isTranslationCacheEnabled()) return new TranslationCacheCapacities(0, 0);
         if (config.getTranslationCacheExpireMillis() == 0L) {
@@ -396,7 +459,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         String storage = config.getTranslationCacheStorage();
         if ("sqlite".equals(storage)) {
             return new SqliteTranslationCache(new File(dataFolder, "translation-cache.db"),
-                    capacities.persistentMaximumSize());
+                    capacities.persistentMaximumSize(), config.getTranslationTimeoutMillis());
         }
         if ("mysql".equals(storage) || "mariadb".equals(storage)) {
             String passwordEnvironment = config.getTranslationCacheMysqlPasswordEnv();
@@ -411,7 +474,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             return new MySqlTranslationCache(config.getTranslationCacheMysqlJdbcUrl(),
                     config.getTranslationCacheMysqlUsername(), password,
                     config.getTranslationCacheMysqlTableName(), capacities.persistentMaximumSize(),
-                    config.getTranslationCacheMysqlPoolSize());
+                    config.getTranslationCacheMysqlPoolSize(), config.getTranslationTimeoutMillis());
         }
         throw new IllegalArgumentException("translation.cache.storage must be sqlite, mysql, or mariadb");
     }
@@ -518,8 +581,8 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                     || bukkit.getPlayer() == null) continue;
             Player recipient = bukkit.getPlayer();
             DeliverySlot slot = reserve(recipient);
-            if (!slot.translationAllowed()) {
-                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+            if (slot == null) {
+                sendIfConnected(recipient, () -> send(recipient, body, format));
                 continue;
             }
             if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
@@ -550,10 +613,10 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         if (body.length() > config.getTranslationMaximumMessageLength()) return false;
         for (Player recipient : recipients) {
             DeliverySlot slot = reserve(recipient);
-            if (!slot.translationAllowed()) {
+            if (slot == null) {
                 String original = compose(body, japanizeTemplate, japanizeText);
-                slot.complete(() -> sendIfConnected(recipient,
-                        () -> sendNormal(recipient, original, format, displayName, clickable)));
+                sendIfConnected(recipient,
+                        () -> sendNormal(recipient, original, format, displayName, clickable));
                 continue;
             }
             if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
@@ -708,14 +771,41 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         return japanizeTemplate.replace("%msg", body).replace("%japanize", japanizeText);
     }
 
-    private static DeliverySlot reserve(Player recipient) {
-        boolean translationAllowed = PENDING_DELIVERIES.incrementAndGet() <= MAX_PENDING_DELIVERIES;
-        if (!translationAllowed) {
-            PENDING_DELIVERIES.decrementAndGet();
+    private void warnQueueSaturated() {
+        long fallbackCount = OVERFLOW_FALLBACKS.incrementAndGet();
+        if (logger == null) return;
+        long now = System.nanoTime();
+        long previous = LAST_QUEUE_WARNING_NANOS.get();
+        if (previous != 0L && now - previous < Duration.ofMinutes(1).toNanos()) return;
+        if (!LAST_QUEUE_WARNING_NANOS.compareAndSet(previous, now)) return;
+        logger.warning("LunaChat translation delivery queue is full; newest messages use immediate original-text "
+                + "fallbacks to keep the ordered queue bounded (pending=" + PENDING_DELIVERIES.get()
+                + "/" + MAX_PENDING_DELIVERIES + ", overflowFallbacksSinceStartup=" + fallbackCount
+                + "). Immediate fallbacks may appear before earlier queued translations.");
+    }
+
+    private DeliverySlot reserve(Player recipient) {
+        if (!reservePendingDelivery()) {
+            warnQueueSaturated();
+            return null;
         }
-        DeliveryQueue queue = DELIVERY_QUEUES.computeIfAbsent(recipient.getUniqueId(), ignored -> new DeliveryQueue());
+        java.util.UUID playerId = recipient.getUniqueId();
+        DeliveryQueue queue = DELIVERY_QUEUES.computeIfAbsent(playerId, ignored -> new DeliveryQueue());
         synchronized (queue) {
-            return new DeliverySlot(recipient, queue, queue.issued++, translationAllowed);
+            if (queue.abandoned) {
+                PENDING_DELIVERIES.decrementAndGet();
+                return null;
+            }
+            queue.outstanding++;
+            return new DeliverySlot(recipient, queue, queue.issued++);
+        }
+    }
+
+    private static boolean reservePendingDelivery() {
+        while (true) {
+            int pending = PENDING_DELIVERIES.get();
+            if (pending >= MAX_PENDING_DELIVERIES) return false;
+            if (PENDING_DELIVERIES.compareAndSet(pending, pending + 1)) return true;
         }
     }
 
@@ -728,33 +818,42 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             Bukkit.getScheduler().runTask(com.github.ucchyocean.lc3.LunaChatBukkit.getInstance(),
                     () -> drainDeliveries(recipient, queue));
         } catch (RuntimeException stopped) {
-            int counted = 0;
-            synchronized (queue) {
-                queue.drainScheduled = false;
-                while (!queue.pending.isEmpty()) {
-                    if (queue.pending.removeFirst().counted()) counted++;
-                }
-            }
-            if (counted > 0) PENDING_DELIVERIES.addAndGet(-counted);
+            abandonQueue(recipient.getUniqueId(), queue);
         }
+    }
+
+    private static void abandonQueue(java.util.UUID playerId, DeliveryQueue queue) {
+        int released;
+        synchronized (queue) {
+            if (queue.abandoned) return;
+            queue.abandoned = true;
+            released = queue.outstanding;
+            queue.outstanding = 0;
+            queue.ready.clear();
+            queue.pending.clear();
+            queue.drainScheduled = false;
+        }
+        DELIVERY_QUEUES.remove(playerId, queue);
+        if (released > 0) PENDING_DELIVERIES.addAndGet(-released);
     }
 
     private static void drainDeliveries(Player recipient, DeliveryQueue queue) {
         for (int delivered = 0; delivered < MAX_DELIVERIES_PER_TICK; delivered++) {
             DeliveryAction delivery;
             synchronized (queue) {
+                if (queue.abandoned) return;
                 delivery = queue.pending.pollFirst();
                 if (delivery == null) {
                     queue.drainScheduled = false;
                     return;
                 }
+                queue.outstanding--;
+                PENDING_DELIVERIES.decrementAndGet();
             }
             try {
                 delivery.action().run();
             } catch (RuntimeException ignored) {
                 // One bad recipient/plugin callback must not block later ordered deliveries.
-            } finally {
-                if (delivery.counted()) PENDING_DELIVERIES.decrementAndGet();
             }
         }
         synchronized (queue) {
@@ -766,7 +865,13 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         scheduleBatch(recipient, queue);
     }
 
-    public static void disconnected(java.util.UUID player) { DELIVERY_QUEUES.remove(player); }
+    public static void disconnected(java.util.UUID player) {
+        DeliveryQueue queue = DELIVERY_QUEUES.remove(player);
+        if (queue != null) abandonQueue(player, queue);
+    }
+
+    static int pendingDeliveryCount() { return PENDING_DELIVERIES.get(); }
+    static long overflowFallbackCount() { return OVERFLOW_FALLBACKS.get(); }
 
     private static void sendNormal(Player recipient, String body, String format, String displayName, boolean clickable) {
         if (format == null || format.isBlank()) {

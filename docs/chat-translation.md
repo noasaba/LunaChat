@@ -56,6 +56,13 @@ OpenAI-compatible adapter. Ollama needs no API key. Google uses the Cloud
 Translation Basic v2 API-key REST endpoint; service-account OAuth is not part
 of this initial adapter. Gemini uses Google's `generateContent` API and reads
 `GEMINI_API_KEY` by default; its default model is `gemini-3.5-flash-lite`.
+OpenAI chat-completion requests use `max_completion_tokens`, which supports
+current reasoning models; DeepSeek and Ollama use `max_tokens`. Generic
+OpenAI-compatible endpoints default to `max_tokens`; select
+`translation.providers.openai-compatible.output-token-parameter` as
+`max_completion_tokens` when required by the endpoint. The limit is controlled
+by `translation.maximum-output-tokens` (default 512, bounded to 1..8192). This
+limits generated output; input usage and provider-side billing are separate.
 Existing configurations naming a retired `gemini-2.0-*` model are upgraded to
 that default at runtime.
 Gemini 3 models use minimal thinking for Flash-Lite and low thinking for other
@@ -143,10 +150,12 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   `translation.external.enabled: true` on the Paper servers, with `ja` included
   in `translation.allowed-languages`. The sender's selected/client locale is
   treated as the source language; when it is already Japanese, no provider call
-  is made. One Japanese variant is attached to the accepted message and travels
-  to the Velocity authority. LunaBridge Velocity `0.3.0-beta.36` or newer reads
-  that variant and displays it beside the original; older Bridge versions ignore
-  it. Translation uses the same Paper cache, phrasebook, and request limiter,
+  is made. LunaBridge `0.3.0-beta.37` or newer reports mapped Discord-channel
+  demand through Integration API 1.4. Only demanded channels receive a Japanese
+  variant, which travels with the accepted message to the Velocity authority.
+  Older Bridge versions may read an existing variant, but do not register demand
+  and therefore do not trigger external provider calls. Translation uses the
+  same Paper cache, phrasebook, and request limiter,
   and failure/rate-limit leaves the original intact. The feature is opt-in by
   default to avoid unexpected provider charges.
 - A player may override the source language for one chat line with a supported
@@ -223,11 +232,19 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   share the source language, or all required translations are already cached or
   match the custom phrase file. Repeated recipient target locales share the
   same in-flight/cache result.
-- Defaults cap messages at 512 characters, use a 2-second provider timeout,
-  four workers/concurrent requests, and a 128-job queue. A bounded global
-  recipient delivery queue preserves each recipient's message order while a
-  translation is pending; after the bounded queue fills, later messages fall
-  back to the original rather than accumulating. `translation.rate-limit.requests-per-minute`
+- Defaults cap messages at 512 characters and use a 2-second end-to-end translation
+  deadline covering executor wait, cache access, and provider wait. Expiration returns
+  the original message even if a cache driver does not stop immediately. There are
+  four workers/concurrent requests and a 128-job translation queue. Bounded recipient and
+  external-message queues preserve order while capacity remains. When a
+  recipient queue is full, including its original-text fallbacks, the affected
+  recipient receives the newest original synchronously without adding another
+  queue slot. This overflow fallback can appear before earlier messages waiting
+  for translation; a rate-limited warning reports the cumulative fallback count.
+  When the outbound translation-order queue is full, the message is published
+  without translation immediately; it may overtake messages waiting for
+  translation. Both cases warn instead of accumulating an unbounded backlog.
+  `translation.rate-limit.requests-per-minute`
   defaults to 30 provider requests per minute on each Paper server (`0` disables
   it). It counts cache misses after identical in-flight requests have been
   coalesced; the token bucket permits a burst up to the configured limit. On

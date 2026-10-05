@@ -219,6 +219,128 @@ class TranslationServiceTest {
     }
 
     @Test
+    void cacheAndExecutorWaitingAreCoveredByTheEndToEndDeadline() throws Exception {
+        CountDownLatch cacheReadEntered = new CountDownLatch(1);
+        CountDownLatch releaseCacheRead = new CountDownLatch(1);
+        AtomicInteger providerCalls = new AtomicInteger();
+        TranslationCache blockingCache = new TranslationCache() {
+            @Override public Entry get(Key key) {
+                if (key.text().equals("cache-blocked")) {
+                    cacheReadEntered.countDown();
+                    awaitIgnoringInterrupt(releaseCacheRead);
+                }
+                return null;
+            }
+            @Override public void put(Key key, String translatedText, long storedAtMillis) {}
+            @Override public void remove(Key key) {}
+        };
+        TranslationService.Config shortDeadline = new TranslationService.Config(8, 128, Duration.ofMinutes(1),
+                Duration.ofMillis(100), 1, 8, 1, 0, 5, Duration.ofSeconds(1));
+        TranslationService service = new TranslationService(request -> {
+            providerCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("translated");
+        }, shortDeadline, blockingCache);
+        try {
+            long startedAt = System.nanoTime();
+            CompletableFuture<TranslationResult> blockedRead = service.translate(
+                    request("cache-blocked", EN, JA));
+            assertTrue(cacheReadEntered.await(1, TimeUnit.SECONDS));
+            CompletableFuture<TranslationResult> queued = service.translate(request("queued", EN, JA));
+
+            assertEquals(TranslationResult.Status.FALLBACK_TIMEOUT,
+                    blockedRead.get(500, TimeUnit.MILLISECONDS).status());
+            assertEquals(TranslationResult.Status.FALLBACK_TIMEOUT,
+                    queued.get(500, TimeUnit.MILLISECONDS).status());
+            assertTrue(System.nanoTime() - startedAt < TimeUnit.MILLISECONDS.toNanos(500),
+                    "both cache and executor waits should end close to the configured deadline");
+            assertEquals(0, providerCalls.get(), "expired cache or queued work must not reach the provider");
+        } finally {
+            releaseCacheRead.countDown();
+            service.close();
+        }
+    }
+
+    @Test
+    void cacheWriteAndCloseCannotDelayDeliveryOrShutdown() throws Exception {
+        CountDownLatch cacheWriteEntered = new CountDownLatch(1);
+        CountDownLatch releaseCacheWrite = new CountDownLatch(1);
+        CountDownLatch cacheCloseEntered = new CountDownLatch(1);
+        CountDownLatch releaseCacheClose = new CountDownLatch(1);
+        TranslationCache blockingCache = new TranslationCache() {
+            @Override public Entry get(Key key) { return null; }
+            @Override public void put(Key key, String translatedText, long storedAtMillis) {
+                cacheWriteEntered.countDown();
+                awaitIgnoringInterrupt(releaseCacheWrite);
+            }
+            @Override public void remove(Key key) {}
+            @Override public void close() {
+                cacheCloseEntered.countDown();
+                awaitIgnoringInterrupt(releaseCacheClose);
+            }
+        };
+        TranslationService.Config shortDeadline = new TranslationService.Config(8, 128, Duration.ofMinutes(1),
+                Duration.ofMillis(100), 1, 4, 1, 0, 5, Duration.ofSeconds(1));
+        TranslationService service = new TranslationService(request ->
+                CompletableFuture.completedFuture("translated"), shortDeadline, blockingCache);
+        try {
+            long startedAt = System.nanoTime();
+            CompletableFuture<TranslationResult> result = service.translate(request("cache-write-blocked", EN, JA));
+            assertTrue(cacheWriteEntered.await(1, TimeUnit.SECONDS));
+            TranslationResult timedOut = result.get(500, TimeUnit.MILLISECONDS);
+            assertEquals("cache-write-blocked", timedOut.text());
+            assertEquals(TranslationResult.Status.FALLBACK_TIMEOUT, timedOut.status());
+            assertTrue(System.nanoTime() - startedAt < TimeUnit.MILLISECONDS.toNanos(500),
+                    "a cache write must not delay message delivery");
+
+            long closeStartedAt = System.nanoTime();
+            service.close();
+            assertTrue(System.nanoTime() - closeStartedAt < TimeUnit.MILLISECONDS.toNanos(500),
+                    "shutdown must return without waiting for cache close");
+            assertTrue(cacheCloseEntered.await(1, TimeUnit.SECONDS));
+        } finally {
+            releaseCacheWrite.countDown();
+            releaseCacheClose.countDown();
+            service.close();
+        }
+    }
+
+    @Test
+    void endpointCacheNamespaceSeparatesOtherwiseIdenticalProfiles() {
+        AtomicInteger providerCalls = new AtomicInteger();
+        TranslationProfile firstEndpoint = new TranslationProfile("compatible", "same-model", "v1", "endpoint-a");
+        TranslationProfile secondEndpoint = new TranslationProfile("compatible", "same-model", "v1", "endpoint-b");
+        try (TranslationService service = new TranslationService(request -> {
+            providerCalls.incrementAndGet();
+            return CompletableFuture.completedFuture("translated");
+        }, config())) {
+            assertEquals("translated", service.translate(new TranslationRequest("same input", EN, JA,
+                    firstEndpoint)).join().text());
+            assertEquals("translated", service.translate(new TranslationRequest("same input", EN, JA,
+                    firstEndpoint)).join().text());
+            assertEquals("translated", service.translate(new TranslationRequest("same input", EN, JA,
+                    firstEndpoint)).join().text());
+            assertEquals(2, providerCalls.get());
+
+            assertEquals("translated", service.translate(new TranslationRequest("same input", EN, JA,
+                    secondEndpoint)).join().text());
+            assertEquals(3, providerCalls.get(), "the second endpoint must not reuse the first endpoint cache entry");
+        }
+        assertEquals("", PROFILE.cacheNamespace(), "legacy three-argument profiles remain source compatible");
+    }
+
+    @Test
+    void inMemoryCacheDoesNotRemoveARefreshedEntryFromAStaleObservation() {
+        InMemoryTranslationCache cache = new InMemoryTranslationCache(8);
+        TranslationCache.Key key = new TranslationCache.Key("hello", "en", "ja", "fake", "model", "v1");
+        cache.put(key, "old translation", 100L);
+        TranslationCache.Entry stale = cache.get(key);
+        cache.put(key, "new translation", 200L);
+
+        assertFalse(cache.removeIfUnchanged(key, stale));
+        assertEquals("new translation", cache.get(key).translatedText());
+    }
+
+    @Test
     void opensCircuitAfterConfiguredConsecutiveFailures() {
         AtomicInteger calls = new AtomicInteger();
         TranslationService.Config circuitConfig = new TranslationService.Config(10, Duration.ofMinutes(1),
@@ -250,5 +372,18 @@ class TranslationServiceTest {
     private static TranslationService.Config config() {
         return new TranslationService.Config(32, Duration.ofMinutes(5), Duration.ofSeconds(1),
                 4, 64, 4, 0, 5, Duration.ofSeconds(1));
+    }
+
+    private static void awaitIgnoringInterrupt(CountDownLatch latch) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                latch.await();
+                break;
+            } catch (InterruptedException ignored) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
     }
 }

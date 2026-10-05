@@ -22,4 +22,13 @@ class PrivateMessageCodecTest {
         byte[] malformed = java.util.Arrays.copyOf(encoded, encoded.length + 1);
         assertThrows(java.io.IOException.class, () -> codec.decodeRequest(malformed));
     }
+
+    @Test void allowsEmptyRequestContentToOpenConversationWithoutAnEmptyDelivery() throws Exception {
+        var codec = new PrivateMessageCodec();
+        var request = new PrivateMessageCodec.Request(UUID.randomUUID(), "Alice", "Bob", "");
+
+        assertEquals(request, codec.decodeRequest(codec.encode(request)));
+        assertThrows(IllegalArgumentException.class, () -> codec.encode(
+                new PrivateMessageCodec.Delivery(request.sender(), "Alice", UUID.randomUUID(), "Bob", "")));
+    }
 }

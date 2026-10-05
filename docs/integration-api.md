@@ -4,7 +4,7 @@
 
 Standalone uses `LunaBridge-Paper -> Bukkit ServicesManager -> LunaChat-Paper`.
 Network mode uses `LunaBridge-Velocity -> LunaChatApiProvider -> LunaChat-Velocity`
-and authenticated `lunachat:network_v14` frames between Velocity and every Paper.
+and authenticated `lunachat:network_v16` frames between Velocity and every Paper.
 A Paper configured as `network_edge` deliberately lacks observe/publish
 capabilities, so a standalone bridge cannot start there.
 
@@ -37,9 +37,16 @@ origins to avoid Discord loops.
 
 `observeAcceptedMessageContexts` is an additive observer for language-aware
 bridges. It provides the accepted message together with the original source
-language and immutable target-language variants. Network wire 14 carries these
-variants from Paper to the Velocity authority; older accepted-message observers
-continue to receive the same message without needing to understand them.
+language and immutable target-language variants. Wire 14 introduced carrying
+these variants from Paper to the Velocity authority; older accepted-message
+observers continue to receive the same message without needing to understand them.
+
+API 1.4 adds `updateExternalTranslationDemand(integrationId, targetsByChannel)`.
+Bridge consumers declare target languages for their mapped stable channel IDs.
+LunaChat sends the aggregated demand to Paper over authenticated wire 16. The
+map is replaced per integration ID; sending an empty map removes that
+integration's demand. Older integrations can keep relaying accepted messages
+without supplying this optional signal.
 
 ## Discovery and lifecycle
 
@@ -123,7 +130,7 @@ dependency and Paper-side mappings are not consulted in network mode.
 
 ## Current network semantics and limitations
 
-Wire 14 routes accepted channel messages, external publishes, channel
+Wire 16 routes accepted channel messages, external publishes, channel
 membership changes, and per-player private messages through the Velocity
 authority. Membership and channel join/policy state are persisted by Velocity
 before a successful result is returned, then synchronized to the Paper edges.

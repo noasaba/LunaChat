@@ -3,7 +3,10 @@ package com.github.ucchyocean.lunachat.core;
 import com.github.ucchyocean.lunachat.api.*;
 import com.github.ucchyocean.lunachat.testkit.IntegrationApiContract;
 import org.junit.jupiter.api.AfterEach;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.Clock;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -22,4 +25,15 @@ public final class IntegrationRuntimeContractTest extends IntegrationApiContract
     @Override protected LunaChatIntegrationApi edge() { return edge; }
     @Override protected ChannelDescriptor externalChannel() { return descriptor; }
     @AfterEach void close() { authority.close(); edge.close(); }
+
+    @org.junit.jupiter.api.Test void externalTranslationDemandIsOptionalAndChannelScoped() {
+        assertTrue(authority.capabilities().contains(Capability.EXTERNAL_TRANSLATION_DEMANDS));
+        assertFalse(authority.isExternalTranslationDemanded(descriptor.id(), "ja"));
+        authority.updateExternalTranslationDemand("lunabridge.discord",
+                Map.of(descriptor.id().value(), Set.of("ja")));
+        assertTrue(authority.isExternalTranslationDemanded(descriptor.id(), "ja-JP"));
+        assertFalse(authority.isExternalTranslationDemanded(ChannelId.random(), "ja"));
+        authority.updateExternalTranslationDemand("lunabridge.discord", Map.of());
+        assertFalse(authority.isExternalTranslationDemanded(descriptor.id(), "ja"));
+    }
 }

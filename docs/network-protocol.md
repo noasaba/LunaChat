@@ -1,7 +1,7 @@
 # LCN2 network protocol
 
 LCN2 is an internal LunaChat protocol, independent of LunaBridge.
-Wire version 14 runs on `lunachat:network_v14` and has separate logical and secure
+Wire version 16 runs on `lunachat:network_v16` and has separate logical and secure
 frame identities.
 
 Each secure frame authenticates protocol, session UUID, startup epoch,
@@ -87,7 +87,15 @@ LunaBridge. Earlier wire 8 added the LOGIN reveal event and wire 9 added the
 routed chat source locale described above. Wire 11 introduced network-wide
 player preference frames; wire 12 adds the administrator translation-enable-all
 mutation; wire 13 adds acknowledged and retried preference snapshot delivery.
-Wire 14 adds translated variants to routed messages for external bridges.
+Wire 14 added translated variants to routed messages for external bridges. Wire
+15 adds an authenticated, bounded `EXTERNAL_TRANSLATION_DEMAND` snapshot from
+Velocity to Paper. LunaBridge registers mapped Discord target languages through
+the optional Integration API; Paper requests an outbound variant only when its
+message channel has a matching active demand. The snapshot defaults to empty,
+so older bridges do not trigger external provider calls. Wire 16 permits an
+empty `PRIVATE_REQUEST` to open `/tell` reply state without sending a message;
+older Paper peers reject that payload, so Paper and Velocity must be upgraded
+together.
 Older wires are incompatible and must not be mixed.
 A mixed deployment is unavailable until every component is upgraded.
 
