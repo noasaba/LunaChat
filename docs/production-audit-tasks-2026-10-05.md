@@ -2,8 +2,8 @@
 
 監査起点: LunaChat `7e96f8b` / `4.0.36-SNAPSHOT` / API `1.3.0` / wire `14`。
 関連起点: LunaBridge `415264c` / `0.3.0-beta.36`。
-2026-10-05更新: LunaChat `4.0.37-SNAPSHOT` / API `1.4.0` / wire `16`、LunaBridge `0.3.0-beta.37`。
-自動検証: LunaChat `mvn -o verify` は281件中280件成功・失敗0・Gemini実API 1件skip。LunaBridge `./gradlew clean test assemble --rerun-tasks` は成功。
+2026-10-05更新: LunaChat `4.0.37-SNAPSHOT` / API `1.4.0` / wire `16`、LunaBridge `0.3.0-beta.38`。
+自動検証: LunaChat `mvn -o verify` は281件中280件成功・失敗0・Gemini実API 1件skip。LunaBridgeは71件成功・失敗0で `./gradlew clean test assemble --rerun-tasks` 成功。
 
 この文書は修正計画と進捗記録を兼ねる。状態欄はローカル実装と自動テストの結果を示し、
 本番・実機・実MySQL/MariaDBでの動作を保証するものではない。
@@ -28,12 +28,13 @@
 | FIX-12 | P2 | コマンド互換 | network-edgeで `/tell <remote-player>` を維持する | 実装済み・回帰テスト通過 |
 | FIX-13 | P2 | セッション整合性 | logout時にUUIDベースのtell/reply状態を消す | 実装済み・回帰テスト通過 |
 | FIX-14 | P2 | Provider互換性 | OpenAI推論モデルと互換endpointの出力上限項目を整合させる | 実装済み・回帰テスト通過 |
+| FIX-15 | P2 | 費用制御 | Bridge需要更新失敗時に旧チャンネル需要を残さない | 実装済み・失敗時解除テスト通過 |
 | VERIFY-01 | 出荷条件 | 移行・互換性 | 旧設定からの移行とコマンドを検証する | 自動テスト一部通過・実機確認は未了 |
 | VERIFY-02 | 出荷条件 | 実機 | 正常な検証環境でLunaChat / Bridgeを統合検証する | 未着手 |
 | RELEASE-01 | 出荷条件 | Git・成果物 | 修正のコミット・remote反映・配布成果物を確認する | 両repoローカルcommit済み・push/配布確認は未了 |
 
-当初の優先方針はFIX-01/02、次いでFIX-03とFIX-05/06だった。現在はFIX-01〜14を実装済み。
-残る出荷条件はVERIFY-01/02とRELEASE-01。
+当初の優先方針はFIX-01/02、次いでFIX-03とFIX-05/06だった。FIX-15は独立レビューで追加された。
+FIX-01〜15を実装済み。出荷条件はVERIFY-01/02とRELEASE-01。
 P1は通常チャット配信への影響、P2は主に不要なAPI消費の防止を表す。
 
 ## FIX-01: 翻訳結果の異常を通常配信へ波及させない
@@ -241,6 +242,18 @@ OpenAIと汎用OpenAI-compatible endpointで出力上限フィールドを選択
 
 注意: 実APIでのモデル・アカウント別対応は実APIキーを用いたVERIFY-02で確認する。
 
+### FIX-15: 失敗したBridge需要更新で古いsnapshotを残さない
+
+根拠: BridgeがDiscord mappingを再設定した後、新しいLunaChat channel IDが未登録だと
+LunaChatが需要更新全体を拒否する。Bridge設定自体は新値になっている一方、外部翻訳需要は
+以前のsnapshotのまま残り、古いDiscord mappingに対する不要翻訳が続く可能性がある。
+
+- [x] 需要更新失敗時、同じintegration IDの空snapshotをbest-effortで登録して旧需要を解除する。
+- [x] LunaChat APIの登録拒否をモックし、古い需要を解除する回帰テストを追加する。
+- [x] Bridge製品バージョンを`0.3.0-beta.38`へ上げ、生成JAR名とmetadataを確認する。
+
+完了条件: 再設定に失敗したとき旧チャンネル向け外部翻訳需要が残らず、元投稿の通常Bridge配信は維持される。
+
 ## VERIFY-01: 移行・制限・コマンドの回帰検証
 
 自動テストでは旧翻訳config移行、コマンド権限・ignore/tell、外部需要契約、翻訳キュー、provider応答を検証済み。
@@ -288,9 +301,9 @@ Velocity `28577`・Paper側 `28565` / `28566` がlistenしていた。利用中�
 - [ ] push権限・対象branchを確認してremoteへ反映し、remote SHAとの一致を確認する。
 - [ ] 配布jarのバージョン・チェックサム・対応するコミットを記録する。
 - [ ] 本番のバックアップ、同時更新、APIキー設定、ロールバック手順を整える。
-- [ ] FIX-01〜14とVERIFY-01/02の完了・残課題を確認して出荷判断する。
+- [ ] FIX-01〜15とVERIFY-01/02の完了・残課題を確認して出荷判断する。
 
-ローカルcommit: LunaChat `1e2d68d`、LunaBridge `f8e2b6e`。どちらもpushしていない。
+ローカルcommit: LunaChat `1e2d68d`、LunaBridge `f8e2b6e`（需要通知）、`b21349f`（FIX-15）。監査記録更新は別commit。pushしていない。
 今回のLunaChat自動検証は281件中280件成功、失敗0、Gemini実APIテスト1件skip。
-LunaBridgeの `./gradlew clean test assemble --rerun-tasks` はBUILD SUCCESSFUL。
+LunaBridgeの `./gradlew clean test assemble --rerun-tasks` は71件成功、BUILD SUCCESSFUL。
 いずれも本番移行・実機統合・実MySQL/MariaDB・全provider実接続の成功を証明するものではない。
