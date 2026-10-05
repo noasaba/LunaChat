@@ -350,10 +350,11 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.ACK, accepted.messageId(),
                             new byte[0], Instant.now().plusSeconds(30));
                 } else if (admission == LogicalAdmission.NEW) {
-                    runtime.authorityGateway().acceptAsync(accepted).whenComplete((admitted, failure) -> {
+                    runtime.authorityGateway().acceptAsync(accepted, routed.sourceLanguage(), routed.translations())
+                            .whenComplete((admitted, failure) -> {
                         if (failure == null && Boolean.TRUE.equals(admitted)
                                 && completeLogical(accepted.messageId(), accepted.expiresAt())) {
-                            enqueueForOtherBackends(sourceNode, accepted, routed.sourceLanguage());
+                            enqueueForOtherBackends(sourceNode, accepted, routed.sourceLanguage(), routed.translations());
                             sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.ACK, accepted.messageId(),
                                     new byte[0], Instant.now().plusSeconds(30));
                         } else {
@@ -808,9 +809,10 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         }
     }
 
-    private void enqueueForOtherBackends(String sourceNode, AcceptedMessage message, String sourceLanguage) {
+    private void enqueueForOtherBackends(String sourceNode, AcceptedMessage message, String sourceLanguage,
+            Map<String, String> translations) {
         AcceptedMessage canonical = messages.canonicalize(message);
-        byte[] payload = encodeRoutedMessage(canonical, sourceLanguage);
+        byte[] payload = encodeRoutedMessage(canonical, sourceLanguage, translations);
         Instant now = Instant.now();
         outboxes.forEach((node, outbox) -> {
             if (!node.equals(sourceNode) && !outbox.offer(canonical.messageId(), payload, canonical.expiresAt(), now)) {
@@ -825,8 +827,15 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     private byte[] encodeRoutedMessage(AcceptedMessage message, String sourceLanguage) {
+        return encodeRoutedMessage(message, sourceLanguage, Map.of());
+    }
+
+    private byte[] encodeRoutedMessage(AcceptedMessage message, String sourceLanguage,
+            Map<String, String> translations) {
         if (protocolVersion < 9) return messages.encode(message);
-        return routedMessages.encode(new RoutedMessageCodec.RoutedMessage(message, sourceLanguage));
+        RoutedMessageCodec.RoutedMessage routed = new RoutedMessageCodec.RoutedMessage(
+                message, sourceLanguage, translations);
+        return protocolVersion < 14 ? routedMessages.encodeLegacy(routed) : routedMessages.encode(routed);
     }
 
     void tick() {

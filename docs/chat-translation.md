@@ -24,6 +24,9 @@ example, an OpenAI-compatible endpoint uses:
 ```yaml
 translation:
   enabled: true
+  external:
+    enabled: true # attach one target-language variant for LunaBridge/Discord
+    target-language: ja
   allowed-languages: [en, ja] # only configured languages are translated or offered by /lc locale
   provider: openai-compatible
   cache:
@@ -134,6 +137,18 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   backends, and survive a Velocity restart. In standalone mode they remain in
   `plugins/LunaChat/translation-preferences.yml` and survive that Paper server's
   restart.
+- Minecraft-to-Discord translation is separate from each player's incoming
+  translation toggle. To send English Minecraft chat to LunaBridge as
+  `English (Japanese)`, set `translation.enabled: true` and
+  `translation.external.enabled: true` on the Paper servers, with `ja` included
+  in `translation.allowed-languages`. The sender's selected/client locale is
+  treated as the source language; when it is already Japanese, no provider call
+  is made. One Japanese variant is attached to the accepted message and travels
+  to the Velocity authority. LunaBridge Velocity `0.3.0-beta.36` or newer reads
+  that variant and displays it beside the original; older Bridge versions ignore
+  it. Translation uses the same Paper cache, phrasebook, and request limiter,
+  and failure/rate-limit leaves the original intact. The feature is opt-in by
+  default to avoid unexpected provider charges.
 - A player may override the source language for one chat line with a supported
   locale prefix, for example `!en hello`. The prefix is removed before delivery
   and before translation, so the message is treated as English even when the
@@ -196,7 +211,7 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   the change with player preferences and immediately pushes updated settings to
   online users across backends; saved offline users are updated as well. Locale
   and ignore preferences are preserved. Paper and Velocity must both use wire
-  13 for this operation.
+  14 for this operation.
 - Administrators can inspect the local Paper provider setup with
   `/lc admin translate status` (`lunachat-admin.translation`). It reports the
   selected provider/model and any missing setting or environment-variable name;
@@ -240,7 +255,16 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   sending content to a translation provider; unsupported or ambiguous input
   yields no source language and should be delivered unchanged. Language
   detection is deliberately separate from translation and does not spend
-  provider tokens.
+  provider tokens. The recognizer includes common informal English chat such
+  as contractions and abbreviations; unsupported/ambiguous Latin text still
+  remains unchanged rather than risking a wrong translation.
+- Integration API `1.3.0` adds
+  `MessageGateway.observeAcceptedMessageContexts(Consumer<AcceptedMessageContext>)`.
+  The immutable context carries the accepted message, source language, and
+  translated variants keyed by target BCP-47 language. LunaChat network wire 14
+  transports variants from Paper through Velocity. LunaBridge
+  `0.3.0-beta.36` consumes them without making a second provider request; the
+  original `AcceptedMessage` observer remains compatible.
 - LunaBridge `0.3.0-beta.32` adds an optional
   `discord.channels.<channel-id>.source-language` mapping and passes it through
   `publishExternal(request, sourceLanguage)` on each attempt; the retry queue

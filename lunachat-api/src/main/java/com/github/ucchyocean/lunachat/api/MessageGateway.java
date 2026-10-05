@@ -1,10 +1,22 @@
 package com.github.ucchyocean.lunachat.api;
 
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 
 /** Authority message observation and idempotent external publication. */
 public interface MessageGateway {
     Subscription observeAcceptedMessages(AcceptedMessageListener listener);
+
+    /**
+     * Observes accepted messages with source language and any precomputed
+     * translated variants. Older implementations preserve compatibility by
+     * delivering the message with empty metadata.
+     */
+    default Subscription observeAcceptedMessageContexts(Consumer<AcceptedMessageContext> listener) {
+        java.util.Objects.requireNonNull(listener, "listener");
+        return observeAcceptedMessages(message -> listener.accept(new AcceptedMessageContext(message, "")));
+    }
+
     CompletionStage<ExternalPublishResult> publishExternal(ExternalMessageRequest request);
 
     /**

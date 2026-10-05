@@ -128,6 +128,11 @@ integration:
 # API keys are read from the named environment variables and are never logged.
 translation:
   enabled: false
+  # Also attach one translated variant to network messages for external bridges (for example Discord).
+  # The bridge decides whether/how to display it. Uses the same cache and per-Paper rate limit.
+  external:
+    enabled: false
+    target-language: ja
   # Restrict source and recipient languages to control provider usage.
   # BCP-47 tags; actual support depends on the provider. English/Japanese start enabled.
   allowed-languages:

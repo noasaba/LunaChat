@@ -137,7 +137,7 @@ Restore catalog and membership from the same coordinated backup for rollback.
 - Paper rejects option, moderator, ban/pardon and mute/unmute changes for a
   replicated channel. Use the Velocity-only policy file above, then restart
   the authority; accepting a local Paper edit would create a security split.
-- Public integration API is 1.2.0; no SVSync, SuperVanish or LunaBridge
+- Public integration API is 1.3.0; no SVSync, SuperVanish or LunaBridge
   dependency is added. Paper `Player#canSee()` logic remains unchanged.
 - Automated delivery tests run the real public external API, BukkitChannel and
   modern/legacy event adapters against simulated local Bukkit players. They

@@ -84,6 +84,8 @@ public class LunaChatConfig {
 
     /** Optional player-locale chat translation settings. */
     private boolean translationEnabled;
+    private boolean translationExternalEnabled;
+    private LanguageTag translationExternalTargetLanguage;
     private List<LanguageTag> translationAllowedLanguages;
     private String translationProvider;
     private int translationTimeoutMillis;
@@ -282,6 +284,10 @@ public class LunaChatConfig {
         integrationSharedSecret = config.getString("integration.sharedSecret", "").trim();
 
         translationEnabled = config.getBoolean("translation.enabled", false);
+        translationExternalEnabled = config.getBoolean("translation.external.enabled", false);
+        translationExternalTargetLanguage = LanguageTag.parse(
+                config.getString("translation.external.target-language", "ja"))
+                .orElse(LanguageTag.of("ja"));
         List<String> configuredLanguages = config.getStringList("translation.allowed-languages");
         if (configuredLanguages == null && !config.contains("translation.allowed-languages")) {
             configuredLanguages = List.of("en", "ja");
@@ -591,6 +597,8 @@ public class LunaChatConfig {
     }
 
     public boolean isTranslationEnabled() { return translationEnabled; }
+    public boolean isTranslationExternalEnabled() { return translationExternalEnabled; }
+    public LanguageTag getTranslationExternalTargetLanguage() { return translationExternalTargetLanguage; }
     public List<LanguageTag> getTranslationAllowedLanguages() { return translationAllowedLanguages; }
     public String getTranslationProvider() { return translationProvider; }
     public int getTranslationTimeoutMillis() { return translationTimeoutMillis; }

@@ -189,6 +189,26 @@ class BoundedMessageGatewayTest {
         gateway.close();
     }
 
+    @Test void acceptedContextPreservesSourceLanguageAndTranslatedVariants() throws Exception {
+        InMemoryChannelDirectory directory = new InMemoryChannelDirectory(); directory.put(CHANNEL);
+        BoundedMessageGateway gateway = new BoundedMessageGateway(directory,
+                message -> CompletableFuture.completedFuture(message), Clock.fixed(NOW, ZoneOffset.UTC), "paper-1", 4, 4);
+        CountDownLatch observed = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<AcceptedMessageContext> received =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        gateway.observeAcceptedMessageContexts(context -> { received.set(context); observed.countDown(); });
+        AcceptedMessage message = new AcceptedMessage(UUID.randomUUID(), CHANNEL.id(), CHANNEL.name(),
+                new MessageOrigin(OriginKind.MINECRAFT, "lunachat.minecraft", "english-chat"),
+                new MessageAuthor.Player(UUID.randomUUID(), "Alice", "Alice"), "paper-1", "hello",
+                NOW, NOW.plusSeconds(60));
+        assertTrue(gateway.acceptAsync(message, "en_us", java.util.Map.of("ja", "こんにちは"))
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+        assertTrue(observed.await(2, TimeUnit.SECONDS));
+        assertEquals("en-US", received.get().sourceLanguage());
+        assertEquals("こんにちは", received.get().translationFor("JA").orElseThrow());
+        gateway.close();
+    }
+
     private static ExternalMessageRequest request(String id, Instant created) {
         return new ExternalMessageRequest(CHANNEL.id(), new ExternalMessageIdentity("lunabridge.discord", id),
                 new MessageAuthor.External("lunabridge.discord", "user", "User"), "hello", created, Duration.ofMinutes(1));

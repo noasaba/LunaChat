@@ -31,7 +31,7 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 
-@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.35-SNAPSHOT",
+@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.36-SNAPSHOT",
         dependencies = {@Dependency(id = "svsync", optional = true)},
         description = "LunaChat network authority for Velocity 4.1")
 public final class LunaChatVelocity implements LunaChatApiProvider {
@@ -92,7 +92,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         if (PREVIOUS_CHANNELS.contains(event.getIdentifier())) {
             event.setResult(PluginMessageEvent.ForwardResult.handled());
             if (oldWireWarningLogged.compareAndSet(false, true)) {
-                logger.warn("Rejected older LunaChat backend wire; wire 13 is required. Upgrade Paper and Velocity together.");
+                logger.warn("Rejected older LunaChat backend wire; wire 14 is required. Upgrade Paper and Velocity together.");
             }
             return;
         }

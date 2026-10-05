@@ -20,7 +20,11 @@ public final class SourceLanguageDetector {
     private static final Pattern WORD = Pattern.compile("[\\p{L}]+(?:['’][\\p{L}]+)?");
     private static final Set<String> SHORT_ENGLISH = Set.of(
             "hi", "hey", "hello", "test", "ok", "okay", "thanks", "thx", "welcome",
-            "yes", "nope", "goodbye", "bye", "sorry", "please", "help", "gg", "lol");
+            "yes", "nope", "goodbye", "bye", "sorry", "please", "help", "gg", "lol",
+            "yep", "yeah", "yup", "nice", "cool", "great", "awesome", "testing");
+    private static final Set<String> SHORT_ENGLISH_PHRASES = Set.of(
+            "let's go", "lets go", "got it", "all good", "no worries", "sounds good",
+            "i think so", "what's up", "whats up");
     private static final Set<String> ENGLISH_SIGNALS = Set.of(
             "a", "an", "the", "and", "but", "or", "if", "because", "as", "at", "by",
             "for", "from", "in", "into", "of", "on", "to", "with", "without", "it",
@@ -29,7 +33,14 @@ public final class SourceLanguageDetector {
             "were", "be", "been", "being", "do", "does", "did", "can", "could", "will",
             "would", "should", "have", "has", "had", "not", "never", "please", "hello",
             "thanks", "thank", "good", "morning", "night", "today", "tomorrow", "help",
-            "where", "what", "when", "who", "why", "how", "server", "minecraft");
+            "where", "what", "when", "who", "why", "how", "server", "minecraft",
+            // Common informal chat spellings and everyday content words. These
+            // help distinguish conversational English from unsupported Latin-
+            // script languages without making an API call for language detection.
+            "u", "ur", "im", "ive", "youre", "theyre", "dont", "cant", "wont", "didnt",
+            "isnt", "arent", "wanna", "gonna", "gotta", "take", "picture", "pictures",
+            "pic", "pics", "photo", "photos", "love", "like", "want", "need", "look",
+            "cool", "nice", "great", "cute", "play", "playing", "game", "games");
 
     private SourceLanguageDetector() { }
 
@@ -45,6 +56,10 @@ public final class SourceLanguageDetector {
         if (text == null || text.isBlank()) return Optional.empty();
 
         String prose = URL.matcher(text).replaceAll(" ").toLowerCase(Locale.ROOT);
+        String normalizedProse = prose.replace('’', '\'')
+                .replaceAll("[^\\p{L}\\p{M}' ]+", " ")
+                .replaceAll("\\s+", " ").strip();
+        if (SHORT_ENGLISH_PHRASES.contains(normalizedProse)) return Optional.of("en");
         int latin = 0;
         int kana = 0;
         int han = 0;

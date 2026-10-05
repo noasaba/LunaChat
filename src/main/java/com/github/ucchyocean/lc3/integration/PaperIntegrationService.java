@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.io.IOException;
 import java.util.Set;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -227,18 +228,43 @@ public final class PaperIntegrationService {
                     proposed.createdAt(), proposed.expiresAt()));
             return;
         }
+        String locale = currentSourceLocale();
+        if ((locale == null || locale.isBlank())
+                && member instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
+            locale = playerLanguage(bukkit.getPlayer());
+        }
         if (runtime.runtimeRole() == RuntimeRole.NETWORK_EDGE) {
             if (networkEdge != null && networkEdge.isReady()) {
-                String locale = currentSourceLocale();
-                if ((locale == null || locale.isBlank())
-                        && member instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
-                    locale = playerLanguage(bukkit.getPlayer());
-                }
-                networkEdge.offer(localMessage(channel, member, finalContent), locale);
+                publishLocalMessage(localMessage(channel, member, finalContent), locale, true);
             }
             return;
         }
-        runtime.authorityGateway().accept(localMessage(channel, member, finalContent));
+        publishLocalMessage(localMessage(channel, member, finalContent), locale, false);
+    }
+
+    private void publishLocalMessage(AcceptedMessage message, String sourceLanguage, boolean networked) {
+        externalTranslation(message.content(), sourceLanguage).whenComplete((translations, failure) -> {
+            Map<String, String> variants = translations == null || failure != null ? Map.of() : translations;
+            if (failure != null) logger.warning("LunaChat external translation failed; sending original message ("
+                    + failure.getClass().getSimpleName() + ").");
+            if (networked) {
+                if (networkEdge != null) networkEdge.offer(message, sourceLanguage, variants);
+            } else {
+                runtime.authorityGateway().accept(message, sourceLanguage, variants);
+            }
+        });
+    }
+
+    private java.util.concurrent.CompletableFuture<Map<String, String>> externalTranslation(
+            String content, String sourceLanguage) {
+        if (plugin == null || translation == null || !plugin.getLunaChatConfig().isTranslationExternalEnabled()) {
+            return java.util.concurrent.CompletableFuture.completedFuture(Map.of());
+        }
+        LanguageTag target = plugin.getLunaChatConfig().getTranslationExternalTargetLanguage();
+        return translation.translateForExternalTarget(content, sourceLanguage, target)
+                .thenApply(translated -> translated
+                        .map(text -> Map.of(target.value(), text))
+                        .orElseGet(Map::of));
     }
 
     /** True while a network-authority-finalized message is being displayed. */

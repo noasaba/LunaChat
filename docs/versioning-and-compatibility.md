@@ -4,9 +4,9 @@ The independently managed versions are:
 
 | Surface | Current | Rule |
 | --- | --- | --- |
-| Product/plugins | `4.0.35-SNAPSHOT` | SemVer; Paper/Velocity released together |
-| Public Integration API | `1.2.0` | SemVer and binary compatibility within a major |
-| LCN wire | `13` | exact match; mixed incompatible versions fail closed |
+| Product/plugins | `4.0.36-SNAPSHOT` | SemVer; Paper/Velocity released together |
+| Public Integration API | `1.3.0` | SemVer and binary compatibility within a major |
+| LCN wire | `14` | exact match; mixed incompatible versions fail closed |
 | Velocity network config | `2` | sequential, line-preserving migration; reject future version |
 | Velocity channel data | `2` | machine-managed state migration; reject future schema |
 | Velocity membership data | `1` (`LCM1`) | binary machine state; fail closed on corruption |
@@ -25,6 +25,11 @@ returns an empty result for unsupported or ambiguous text and makes no provider
 or network request. Integrations may reuse it before publishing a message with
 source-language metadata; callers must preserve the original text when no
 language is detected.
+
+API `1.3.0` adds `AcceptedMessageContext` and
+`MessageGateway.observeAcceptedMessageContexts(Consumer)`. Existing message
+observers remain supported. Contexts carry the accepted message, source
+language, and immutable precomputed translations keyed by target language.
 
 Plugin metadata and Paper artifact version come from Maven filtering. Do not
 hand-edit a second Paper version. LCN1's magic (`LCN1`) and wire number are not

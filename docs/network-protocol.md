@@ -1,7 +1,7 @@
 # LCN2 network protocol
 
 LCN2 is an internal LunaChat protocol, independent of LunaBridge.
-Wire version 13 runs on `lunachat:network_v13` and has separate logical and secure
+Wire version 14 runs on `lunachat:network_v14` and has separate logical and secure
 frame identities.
 
 Each secure frame authenticates protocol, session UUID, startup epoch,
@@ -87,6 +87,7 @@ LunaBridge. Earlier wire 8 added the LOGIN reveal event and wire 9 added the
 routed chat source locale described above. Wire 11 introduced network-wide
 player preference frames; wire 12 adds the administrator translation-enable-all
 mutation; wire 13 adds acknowledged and retried preference snapshot delivery.
+Wire 14 adds translated variants to routed messages for external bridges.
 Older wires are incompatible and must not be mixed.
 A mixed deployment is unavailable until every component is upgraded.
 

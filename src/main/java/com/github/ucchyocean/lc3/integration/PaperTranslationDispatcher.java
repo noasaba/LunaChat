@@ -35,6 +35,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Collection;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.TreeMap;
@@ -608,6 +609,19 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             reportFallback(result.status());
             return result;
         });
+    }
+
+    java.util.concurrent.CompletableFuture<Optional<String>> translateForExternalTarget(
+            String body, String sourceLocale, LanguageTag target) {
+        LanguageTag source = allowedLanguage(sourceLanguage(sourceLocale));
+        LanguageTag allowedTarget = allowedLanguage(target);
+        if (body == null || body.isBlank() || body.length() > config.getTranslationMaximumMessageLength()
+                || source == null || allowedTarget == null || sameLanguage(source, allowedTarget)) {
+            return java.util.concurrent.CompletableFuture.completedFuture(Optional.empty());
+        }
+        return translate(body, source, allowedTarget).thenApply(result ->
+                result != null && result.status() == TranslationResult.Status.TRANSLATED
+                        && !result.text().equals(body) ? Optional.of(result.text()) : Optional.empty());
     }
 
     private synchronized void reportFallback(TranslationResult.Status status) {

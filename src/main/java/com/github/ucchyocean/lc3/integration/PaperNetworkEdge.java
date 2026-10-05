@@ -132,8 +132,13 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     }
 
     void offer(AcceptedMessage message, String sourceLanguage) {
+        offer(message, sourceLanguage, Map.of());
+    }
+
+    void offer(AcceptedMessage message, String sourceLanguage, Map<String, String> translations) {
         AcceptedMessage canonical = messages.canonicalize(message);
-        byte[] payload = routedMessages.encode(new RoutedMessageCodec.RoutedMessage(canonical, sourceLanguage));
+        byte[] payload = routedMessages.encode(
+                new RoutedMessageCodec.RoutedMessage(canonical, sourceLanguage, translations));
         if (!outbox.offer(canonical.messageId(), payload, canonical.expiresAt(), Instant.now())) {
             plugin.getLogger().warning("LunaChat network outbox full; local message remains local: " + message.messageId());
         }

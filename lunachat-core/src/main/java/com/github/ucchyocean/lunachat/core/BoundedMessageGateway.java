@@ -13,7 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class BoundedMessageGateway implements MessageGateway, AutoCloseable {
     private record Receipt(UUID messageId, Instant expiresAt) {}
-    private record PendingPublish(UUID messageId, CompletableFuture<ExternalPublishResult> result) {}
+    private record PendingPublish(UUID messageId, String sourceLanguage,
+            CompletableFuture<ExternalPublishResult> result) {}
     private final ChannelDirectory channels;
     private final ExternalDeliverySink sink;
     private final Clock clock;
@@ -22,6 +23,8 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
     private final ThreadPoolExecutor admission;
     private final ThreadPoolExecutor observers;
     private final CopyOnWriteArraySet<AcceptedMessageListener> listeners = new CopyOnWriteArraySet<>();
+    private final CopyOnWriteArraySet<java.util.function.Consumer<AcceptedMessageContext>> contextListeners =
+            new CopyOnWriteArraySet<>();
     private final Map<ExternalMessageIdentity, Receipt> externalReceipts = new LinkedHashMap<>();
     private final Map<ExternalMessageIdentity, PendingPublish> pendingPublishes = new LinkedHashMap<>();
     private final Map<UUID, Instant> observedLogicalIds = new LinkedHashMap<>();
@@ -41,14 +44,14 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
     }
 
     private final class AcceptTask implements Runnable {
-        private final AcceptedMessage message;
+        private final AcceptedMessageContext context;
         private final CompletableFuture<Boolean> result;
-        private AcceptTask(AcceptedMessage message, CompletableFuture<Boolean> result) {
-            this.message = message;
+        private AcceptTask(AcceptedMessageContext context, CompletableFuture<Boolean> result) {
+            this.context = context;
             this.result = result;
         }
         @Override public void run() {
-            try { result.complete(acceptOnAdmissionThread(message)); }
+            try { result.complete(acceptOnAdmissionThread(context)); }
             catch (RuntimeException failure) { result.completeExceptionally(failure); }
         }
         private void rejectClosed() { result.complete(false); }
@@ -81,6 +84,15 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
         listeners.add(listener);
         AtomicBoolean subscribed = new AtomicBoolean(true);
         return () -> { if (subscribed.compareAndSet(true, false)) listeners.remove(listener); };
+    }
+
+    @Override public Subscription observeAcceptedMessageContexts(
+            java.util.function.Consumer<AcceptedMessageContext> listener) {
+        Objects.requireNonNull(listener, "listener");
+        if (closed.get()) throw new IllegalStateException("gateway is closed");
+        contextListeners.add(listener);
+        AtomicBoolean subscribed = new AtomicBoolean(true);
+        return () -> { if (subscribed.compareAndSet(true, false)) contextListeners.remove(listener); };
     }
 
     @Override public CompletionStage<ExternalPublishResult> publishExternal(ExternalMessageRequest request) {
@@ -151,25 +163,25 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
         AcceptedMessage accepted = new AcceptedMessage(logicalId, channel.id(), channel.name(),
                 new MessageOrigin(OriginKind.EXTERNAL, request.identity().namespace(), request.identity().value()),
                 request.author(), sourceServerId, request.content(), request.createdAt(), expiresAt);
-        pendingPublishes.put(request.identity(), new PendingPublish(logicalId, result));
+        pendingPublishes.put(request.identity(), new PendingPublish(logicalId, sourceLanguage, result));
         CompletionStage<AcceptedMessage> commit;
         try {
             commit = Objects.requireNonNull(sink.commit(accepted, sourceLanguage), "delivery sink returned null");
         } catch (RuntimeException failure) {
-            completeCommit(request.identity(), accepted, null, failure, result);
+            completeCommit(request.identity(), accepted, null, failure, sourceLanguage, result);
             return;
         }
         try {
             commit.whenComplete((finalMessage, error) ->
-                    completeCommit(request.identity(), accepted, finalMessage, error, result));
+                    completeCommit(request.identity(), accepted, finalMessage, error, sourceLanguage, result));
         } catch (RuntimeException failure) {
-            completeCommit(request.identity(), accepted, null, failure, result);
+            completeCommit(request.identity(), accepted, null, failure, sourceLanguage, result);
         }
     }
 
     private static String validateSourceLanguage(String value) {
         if (value == null || value.isBlank()) return "";
-        String locale = value.strip();
+        String locale = value.strip().replace('_', '-');
         if (!locale.matches("(?i)[a-z]{2,8}(?:-[a-z0-9]{1,8})*")) {
             throw new IllegalArgumentException("invalid source language tag");
         }
@@ -177,8 +189,9 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
     }
 
     private synchronized void completeCommit(ExternalMessageIdentity identity, AcceptedMessage accepted,
-            AcceptedMessage finalMessage, Throwable error, CompletableFuture<ExternalPublishResult> result) {
-        pendingPublishes.remove(identity);
+            AcceptedMessage finalMessage, Throwable error, String sourceLanguage,
+            CompletableFuture<ExternalPublishResult> result) {
+        PendingPublish pending = pendingPublishes.remove(identity);
         if (closed.get()) {
             result.complete(unavailable("GATEWAY_CLOSED"));
             return;
@@ -198,15 +211,23 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
             return;
         }
         externalReceipts.put(identity, new Receipt(accepted.messageId(), accepted.expiresAt().plus(Duration.ofMinutes(5))));
-        acceptOnAdmissionThread(finalMessage);
+        String acceptedSourceLanguage = pending == null ? sourceLanguage : pending.sourceLanguage();
+        acceptOnAdmissionThread(new AcceptedMessageContext(finalMessage, acceptedSourceLanguage));
         result.complete(new ExternalPublishResult(PublishStatus.ACCEPTED, accepted.messageId(), false, "ACCEPTED"));
     }
 
     /** Called at the final LunaChat acceptance boundary for Minecraft/system messages. */
     public boolean accept(AcceptedMessage message) {
+        return accept(message, "", Map.of());
+    }
+
+    /** Accepts a message and preserves optional source/translation metadata for observers. */
+    public boolean accept(AcceptedMessage message, String sourceLanguage, Map<String, String> translations) {
         Objects.requireNonNull(message, "message");
+        AcceptedMessageContext context = new AcceptedMessageContext(message,
+                validateSourceLanguage(sourceLanguage), translations);
         if (closed.get()) return false;
-        try { admission.execute(() -> acceptOnAdmissionThread(message)); }
+        try { admission.execute(() -> acceptOnAdmissionThread(context)); }
         catch (RejectedExecutionException full) { return false; }
         return true;
     }
@@ -216,28 +237,41 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
      * Network transports use this before acknowledging their source.
      */
     public CompletionStage<Boolean> acceptAsync(AcceptedMessage message) {
+        return acceptAsync(message, "", Map.of());
+    }
+
+    /** Reports admission while retaining optional source-language translation metadata. */
+    public CompletionStage<Boolean> acceptAsync(AcceptedMessage message, String sourceLanguage,
+            Map<String, String> translations) {
         Objects.requireNonNull(message, "message");
+        AcceptedMessageContext context = new AcceptedMessageContext(message,
+                validateSourceLanguage(sourceLanguage), translations);
         CompletableFuture<Boolean> result = new CompletableFuture<>();
         if (closed.get()) {
             result.complete(false);
             return result;
         }
         try {
-            admission.execute(new AcceptTask(message, result));
+            admission.execute(new AcceptTask(context, result));
         }
         catch (RejectedExecutionException full) { result.complete(false); }
         return result;
     }
 
-    private synchronized boolean acceptOnAdmissionThread(AcceptedMessage message) {
+    private synchronized boolean acceptOnAdmissionThread(AcceptedMessageContext context) {
         if (closed.get()) return false;
         Instant now = clock.instant();
         purge(now);
+        AcceptedMessage message = context.message();
         if (observedLogicalIds.containsKey(message.messageId())) return false;
         if (observedLogicalIds.size() + pendingPublishes.size() >= maxReceipts) return false;
         observedLogicalIds.put(message.messageId(), message.expiresAt().plus(Duration.ofMinutes(5)));
         for (AcceptedMessageListener listener : listeners) {
             try { observers.execute(() -> { try { listener.onAccepted(message); } catch (RuntimeException ignored) {} }); }
+            catch (RejectedExecutionException ignored) { /* bounded loss is isolated from chat delivery */ }
+        }
+        for (java.util.function.Consumer<AcceptedMessageContext> listener : contextListeners) {
+            try { observers.execute(() -> { try { listener.accept(context); } catch (RuntimeException ignored) {} }); }
             catch (RejectedExecutionException ignored) { /* bounded loss is isolated from chat delivery */ }
         }
         return true;
@@ -255,6 +289,7 @@ public final class BoundedMessageGateway implements MessageGateway, AutoCloseabl
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
         listeners.clear();
+        contextListeners.clear();
         synchronized (this) {
             pendingPublishes.values().forEach(pending -> pending.result().complete(unavailable("GATEWAY_CLOSED")));
             pendingPublishes.clear();
