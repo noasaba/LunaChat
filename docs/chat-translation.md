@@ -5,10 +5,10 @@ LunaChat provides optional per-recipient translation. In a Velocity network
 cache, language allowlist, rate limit, and executor. Paper's old
 `translation.*` provider settings do not enable network translation. Follow
 [`velocity-translation-migration.md`](velocity-translation-migration.md): set
-`enabled=true` in Velocity's `plugins/lunachat/translation.properties` and put
-the API key in the Velocity process environment. This is an easy-to-miss
-migration step; a disabled or unconfigured authority intentionally shows the
-original text. `/lcauthority status` reports readiness and recent outcomes.
+`enabled=true` and the provider's `api-key` directly in Velocity's
+`plugins/lunachat/translation.properties`. Restrict access to that file and do
+not commit/share it. A disabled or unconfigured authority intentionally shows
+the original text. `/lcauthority status` reports readiness and recent outcomes.
 
 In standalone Paper mode, translation remains local to Paper and the Paper YAML
 settings below apply. Translation is fail-open: provider errors, timeouts, rate
@@ -79,9 +79,11 @@ model default, bounds generated output based on input length, and rejects
 truncated or non-normal completions. Gemini requests plain-text output and
 defensively extracts the `translated_text` value if a model still returns that
 JSON wrapper; the changed prompt has its own cache version so old wrapped
-results are not reused. Configure keys in the environment of the process that
-owns translation (Paper in standalone mode, Velocity in network mode). Do not
-put keys in shared configuration or logs.
+results are not reused. Standalone Paper mode reads credentials from the
+configured environment variable. Velocity network mode reads the selected
+provider key directly from `translation.properties` (legacy `key-env` values
+still work when `api-key` is blank). Protect the Velocity config file and do
+not commit/share it. Keys are never written to logs.
 
 For standalone Paper mode, the relevant Gemini configuration is:
 
@@ -96,15 +98,11 @@ translation:
 ```
 
 `GEMINI_API_KEY` must be present in the environment inherited by **each Paper
-process** before it starts. In Velocity network mode, instead set
-`providers.gemini.key-env` in Velocity's `translation.properties` and provide
-that variable to the **Velocity process only**. Merely entering the
-environment-variable name in config does not configure the credential. If startup reports that provider
-`gemini` is unavailable because `GEMINI_API_KEY` is not set or is empty,
-provider requests will not be sent; messages remain original except for any
-matching custom phrase mappings. A “credentials present (not validated)” startup
-message only checks that the variable is non-empty, not that the key is valid;
-a real translation is needed to verify provider access.
+process** before it starts. In Velocity network mode, put the key value in
+`providers.gemini.api-key` in Velocity's `translation.properties`. If that
+setting is empty, provider requests will not be sent; messages remain original
+except for any matching custom phrase mappings. A configured key is not
+validated until a real translation request reaches Gemini.
 
 An opt-in adapter-level live API check is available for maintainers with a
 rotated test key. It makes one short request and verifies that a protected URL

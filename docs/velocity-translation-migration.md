@@ -16,9 +16,11 @@ use their existing translation configuration.
 3. Start Velocity once to create `plugins/lunachat/translation.properties`, then
    stop it and edit the file. Set the provider/model, `enabled=true`, allowed
    languages, limits, and cache backend. The starter config defaults to disabled.
-4. Put provider API keys only in environment variables on the Velocity process.
-   For example, `providers.gemini.key-env=LUNACHAT_TRANSLATION_GEMINI_API_KEY`
-   reads that variable. Never put the key value in a LunaChat config or command.
+4. Put the selected provider API key directly in Velocity's
+   `translation.properties`, for example
+   `providers.gemini.api-key=YOUR_GEMINI_API_KEY`. Restrict file permissions and
+   never commit or share this file. Existing `key-env` entries remain supported
+   as a compatibility fallback when the corresponding `api-key` is blank.
 5. Restart Velocity and check `/lcauthority status`. It reports translation
    readiness and backend synchronization without printing credentials. Paper's
    `/lc admin translate status` directs network administrators to that status.
@@ -29,7 +31,7 @@ Map the existing Paper YAML settings into the Velocity properties file as follow
 | --- | --- |
 | `translation.provider` | `provider` |
 | `translation.providers.<provider>.model` | `model` (or `providers.<provider>.model`) |
-| `translation.providers.<provider>.api-key-env` | `providers.<provider>.key-env` |
+| `translation.providers.<provider>.api-key-env` | `providers.<provider>.api-key` (paste the key value) |
 | `translation.allowed-languages` | `allowed-languages` |
 | `translation.timeout-millis` | `timeout-ms` |
 | `translation.maximum-message-length` | `maximum-message-length` |
@@ -53,6 +55,7 @@ Example minimum settings:
 enabled=true
 provider=gemini
 model=gemini-3.5-flash-lite
+providers.gemini.api-key=YOUR_GEMINI_API_KEY
 allowed-languages=en,ja
 limits.requests-per-minute=30
 cache.storage=sqlite
@@ -70,6 +73,9 @@ short-text limit avoids retaining long, unlikely-to-repeat messages. MariaDB and
 MySQL may be selected with `cache.storage=mariadb` or `mysql`; put the JDBC URL,
 username, table, and password environment-variable name in the config, with the
 password value supplied only to Velocity's environment.
+
+The MySQL/MariaDB cache password still uses `cache.mysql.password-env`; that
+database credential is separate from translation-provider API keys.
 
 ## Migration behavior and safety
 

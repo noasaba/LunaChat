@@ -31,10 +31,10 @@ class VelocityTranslationPhraseStoreTest {
     }
 
     @Test
-    void firstRunConfigKeepsProviderDisabledAndDoesNotStoreCredentials() throws Exception {
+    void firstRunConfigKeepsProviderDisabledAndHasDirectCredentialField() throws Exception {
         var values = VelocityTranslationConfig.load(directory);
         assertEquals("false", values.getProperty("enabled"));
-        assertEquals("LUNACHAT_TRANSLATION_GEMINI_API_KEY", values.getProperty("providers.gemini.key-env"));
+        assertEquals("", values.getProperty("providers.gemini.api-key"));
         String content = java.nio.file.Files.readString(directory.resolve("translation.properties"));
         assertTrue(content.contains("# Available language examples"));
         assertFalse(content.contains("AIza"));

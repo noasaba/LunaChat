@@ -8,7 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
 
-/** Creates a commented first-run config without ever storing provider credentials. */
+/** Creates a commented first-run config for Velocity-owned translation. */
 final class VelocityTranslationConfig {
     private VelocityTranslationConfig() {}
 
@@ -38,7 +38,8 @@ final class VelocityTranslationConfig {
     }
 
     private static String defaults() {
-        return "# LunaChat Velocity translation settings (credentials are read only from environment variables).\n"
+        return "# LunaChat Velocity translation settings.\n"
+                + "# Provider API keys are read directly from this file. Restrict access to this file and do not commit/share it.\n"
                 + "enabled=false\n"
                 + "provider=gemini\n"
                 + "model=gemini-3.5-flash-lite\n"
@@ -59,14 +60,14 @@ final class VelocityTranslationConfig {
                 + "cache.mysql.password-env=LUNACHAT_TRANSLATION_DB_PASSWORD\n"
                 + "cache.mysql.table=translation_cache\n"
                 + "cache.mysql.pool-size=4\n"
-                + "providers.deepl.key-env=LUNACHAT_TRANSLATION_DEEPL_API_KEY\n"
-                + "providers.google.key-env=LUNACHAT_TRANSLATION_GOOGLE_API_KEY\n"
-                + "providers.openai.key-env=LUNACHAT_TRANSLATION_OPENAI_API_KEY\n"
-                + "providers.openai-compatible.key-env=LUNACHAT_TRANSLATION_COMPATIBLE_API_KEY\n"
+                + "providers.deepl.api-key=\n"
+                + "providers.google.api-key=\n"
+                + "providers.openai.api-key=\n"
+                + "providers.openai-compatible.api-key=\n"
                 + "providers.openai-compatible.base-url=https://api.openai.com/v1/chat/completions\n"
                 + "providers.openai-compatible.output-token-parameter=max_tokens\n"
-                + "providers.gemini.key-env=LUNACHAT_TRANSLATION_GEMINI_API_KEY\n"
-                + "providers.deepseek.key-env=LUNACHAT_TRANSLATION_DEEPSEEK_API_KEY\n"
+                + "providers.gemini.api-key=\n"
+                + "providers.deepseek.api-key=\n"
                 + "providers.ollama.base-url=http://localhost:11434/v1/chat/completions\n"
                 + "# Available language examples: ko, zh-Hans, zh-Hant, fr, de, es, pt-BR, ru\n"
                 + "# Add only languages you actually serve to allowed-languages to control API costs.\n";

@@ -47,8 +47,8 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     private final ConcurrentHashMap<TranslationResult.Status, LongAdder> suppressedFallbackWarnings =
             new ConcurrentHashMap<>();
 
-    private record Config(boolean enabled, String provider, String model, String keyEnvironment,
-            String baseUrl, String compatibleKeyEnvironment, String outputTokenParameter,
+    private record Config(boolean enabled, String provider, String model, String apiKey,
+            String baseUrl, String compatibleApiKey, String outputTokenParameter,
             List<LanguageTag> allowedLanguages, String storage, Path sqlitePath,
             String jdbcUrl, String username, String passwordEnvironment, String tableName,
             int poolSize, int timeoutMillis, int cacheTextLimit, int cacheDays,
@@ -91,13 +91,13 @@ final class VelocityTranslationRuntime implements AutoCloseable {
         TranslationCache cache = null;
         String model = config.model();
         try {
-            String key = env(config.keyEnvironment());
-            String compatibleKey = env(config.compatibleKeyEnvironment());
+            String key = config.apiKey();
+            String compatibleKey = config.compatibleApiKey();
             if (requiresCredential(config.provider()) && key.isBlank()) {
-                logger.warn("LunaChat Velocity translation is enabled but {} is empty; "
-                        + "messages will remain in their original language.", config.keyEnvironment());
+                logger.warn("LunaChat Velocity translation is enabled but the API key for provider {} "
+                        + "is empty; messages will remain in their original language.", config.provider());
                 return new VelocityTranslationRuntime(config, null, null,
-                        "enabled; credential missing (" + config.keyEnvironment() + ")");
+                        "enabled; credential missing (providers." + config.provider() + ".api-key)");
             }
             Duration timeout = Duration.ofMillis(config.timeoutMillis());
             HttpClient client = HttpClient.newBuilder().connectTimeout(timeout).build();
@@ -207,7 +207,8 @@ final class VelocityTranslationRuntime implements AutoCloseable {
             throw new IllegalArgumentException("cache.sqlite.file must stay inside the Velocity data directory");
         }
         return new Config(enabled, provider, configuredModel,
-                text(p, "providers." + provider + ".key-env", switch (provider) {
+                credential(p, "providers." + provider + ".api-key",
+                        "providers." + provider + ".key-env", switch (provider) {
                     case "deepl" -> "LUNACHAT_TRANSLATION_DEEPL_API_KEY";
                     case "google", "google-cloud" -> "LUNACHAT_TRANSLATION_GOOGLE_API_KEY";
                     case "openai" -> "LUNACHAT_TRANSLATION_OPENAI_API_KEY";
@@ -215,7 +216,8 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                     case "deepseek" -> "LUNACHAT_TRANSLATION_DEEPSEEK_API_KEY";
                     default -> "";
                 }), text(p, "providers." + provider + ".base-url", ""),
-                text(p, "providers.openai-compatible.key-env", "LUNACHAT_TRANSLATION_COMPATIBLE_API_KEY"),
+                credential(p, "providers.openai-compatible.api-key",
+                        "providers.openai-compatible.key-env", "LUNACHAT_TRANSLATION_COMPATIBLE_API_KEY"),
                 text(p, "providers.openai-compatible.output-token-parameter", "max_tokens"),
                 allowed, text(p, "cache.storage", "sqlite").toLowerCase(Locale.ROOT),
                 directory.resolve(text(p, "cache.sqlite.file", "translation-cache.db")),
@@ -240,6 +242,13 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     private static String env(String name) {
         if (name == null || name.isBlank()) return "";
         return System.getenv(name.strip()) == null ? "" : System.getenv(name.strip()).strip();
+    }
+
+    private static String credential(Properties values, String directKey, String legacyEnvironmentKey,
+            String defaultEnvironment) {
+        String configuredKey = text(values, directKey, "");
+        if (!configuredKey.isBlank()) return configuredKey;
+        return env(text(values, legacyEnvironmentKey, defaultEnvironment));
     }
 
     private static String text(Properties values, String key, String fallback) {
