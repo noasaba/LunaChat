@@ -367,6 +367,12 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                 TranslationResult.original(text, unavailableStatus()));
         return translate(new TranslationRequest(text, source, target, profile));
     }
+    void inheritRateBudget(VelocityTranslationRuntime previous) {
+        if (service != null && previous != null && previous.service != null) {
+            service.inheritRateBudget(previous.service);
+        }
+    }
+    void retire() { if (service != null) service.retire(); }
     void recordOutcome(TranslationResult result, Logger logger) {
         if (result == null) return;
         TranslationResult.Status outcome = result.status();
@@ -396,7 +402,8 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     void recordProviderFailure(Throwable failure) { providerFailures.record(failure); }
     String status() {
         if (service != null && !service.isCacheAvailable()) {
-            return "cache unavailable; provider calls blocked, timeoutMs=" + config.timeoutMillis()
+            return "cache unavailable; cacheable requests blocked to protect provider quota; "
+                    + "non-cacheable requests may continue, timeoutMs=" + config.timeoutMillis()
                     + ", providerFailureCodes=" + providerFailures.summary();
         }
         String languages = config.allowedLanguages().stream().map(LanguageTag::value).toList().toString();

@@ -354,7 +354,8 @@ public final class PaperIntegrationService {
     public String translationProviderStatus() {
         if (plugin == null) return "§c翻訳プロバイダー状態はPaperプラグイン上でのみ確認できます。";
         if (networkEdge != null) return "§7翻訳プロバイダーとDBキャッシュはVelocityが管理します。"
-                + " §7Velocityで/lcauthority statusを確認してください。";
+                + " §7Paper outcomes=" + translation.diagnosticSummary()
+                + " §7Velocityで/lcv statusを確認してください。";
         return PaperTranslationDispatcher.translationRuntimeStatus(plugin.getLunaChatConfig()).toAdminMessage();
     }
 
@@ -558,15 +559,27 @@ public final class PaperIntegrationService {
 
     public boolean dispatchTranslation(String locale, String body, List<ChannelMember> recipients,
             com.github.ucchyocean.lc3.util.ClickableFormat format) {
+        return dispatchTranslation(locale, body, recipients, format, null);
+    }
+
+    public boolean dispatchTranslation(String locale, String body, List<ChannelMember> recipients,
+            com.github.ucchyocean.lc3.util.ClickableFormat format, UUID senderId) {
         if (translation == null || Boolean.TRUE.equals(SUPPRESS_TRANSLATION.get())) return false;
-        return translation.dispatch(locale, body, recipients, format == null ? null : format.toString());
+        return translation.dispatch(locale, body, recipients, format == null ? null : format.toString(), senderId);
     }
 
     public boolean dispatchNormalTranslation(String locale, String body, java.util.Collection<Player> recipients,
             String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
+        return dispatchNormalTranslation(locale, body, recipients, format, displayName, clickable,
+                japanizeTemplate, japanizeText, null);
+    }
+
+    public boolean dispatchNormalTranslation(String locale, String body, java.util.Collection<Player> recipients,
+            String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText,
+            UUID senderId) {
         if (translation == null || Boolean.TRUE.equals(SUPPRESS_TRANSLATION.get())) return false;
         return translation.dispatchNormal(locale, body, recipients, format, displayName, clickable,
-                japanizeTemplate, japanizeText);
+                japanizeTemplate, japanizeText, senderId);
     }
 
     public static void runWithoutTranslation(Runnable action) {

@@ -43,6 +43,7 @@ import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.logging.Logger;
@@ -87,6 +88,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             new EnumMap<>(TranslationResult.Status.class);
     private final EnumMap<TranslationResult.Status, Long> suppressedFallbackCounts =
             new EnumMap<>(TranslationResult.Status.class);
+    private final ConcurrentHashMap<String, LongAdder> observedOutcomes = new ConcurrentHashMap<>();
     private volatile TranslationPhraseBook phraseBook;
 
     private record DeliveryAction(Runnable action) {}
@@ -592,37 +594,58 @@ final class PaperTranslationDispatcher implements AutoCloseable {
      * optional feature is inactive, allowing the legacy loop to run untouched.
      */
     boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format) {
+        return dispatch(sourceLocale, body, recipients, format, null);
+    }
+
+    boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format,
+            java.util.UUID senderId) {
         if (service == null && phraseBook.isEmpty() && remoteTranslator == null) return false;
         LanguageTag source = remoteTranslator == null ? configuredSourceLanguage(sourceLocale)
                 : sourceLanguage(sourceLocale);
         if (body.codePointCount(0, body.length()) > (remoteTranslator == null
-                ? config.getTranslationMaximumMessageLength() : 4096)) return false;
+                ? config.getTranslationMaximumMessageLength() : 4096)) {
+            recordOutcome("MESSAGE_TOO_LONG");
+            return false;
+        }
         for (ChannelMember member : recipients) {
             if (!(member instanceof com.github.ucchyocean.lc3.member.ChannelMemberBukkit bukkit)
                     || bukkit.getPlayer() == null) continue;
             Player recipient = bukkit.getPlayer();
             DeliverySlot slot = reserve(recipient);
             if (slot == null) {
-                sendIfConnected(recipient, () -> send(recipient, body, format));
+                recordOutcome("DELIVERY_QUEUE_SATURATED");
+                sendIfConnected(recipient, senderId, () -> send(recipient, body, format));
                 continue;
             }
             if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
-                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+                recordOutcome("TRANSLATION_DISABLED");
+                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
                 continue;
             }
             LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
-            if ((source == null && remoteTranslator == null) || target == null
-                    || (source != null && sameLanguage(source, target))) {
-                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+            if (source == null && remoteTranslator == null) {
+                recordOutcome("SOURCE_LANGUAGE_UNKNOWN");
+                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
+                continue;
+            }
+            if (target == null) {
+                recordOutcome("TARGET_LANGUAGE_UNAVAILABLE");
+                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
+                continue;
+            }
+            if (source != null && sameLanguage(source, target)) {
+                recordOutcome("SAME_LANGUAGE");
+                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
                 continue;
             }
             try {
                 translate(body, source, target, recipient.getUniqueId(), "", sourceLocale).whenComplete((translation, failure) -> {
                     String translated = failure == null ? translatedDisplay(translation, body) : body;
-                    slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, translated, format)));
+                    slot.complete(() -> sendIfConnected(recipient, senderId,
+                            () -> send(recipient, translated, format)));
                 });
             } catch (RuntimeException failed) {
-                slot.complete(() -> sendIfConnected(recipient, () -> send(recipient, body, format)));
+                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
             }
         }
         return true;
@@ -630,30 +653,56 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     boolean dispatchNormal(String sourceLocale, String body, Collection<Player> recipients,
             String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText) {
+        return dispatchNormal(sourceLocale, body, recipients, format, displayName, clickable,
+                japanizeTemplate, japanizeText, null);
+    }
+
+    boolean dispatchNormal(String sourceLocale, String body, Collection<Player> recipients,
+            String format, String displayName, boolean clickable, String japanizeTemplate, String japanizeText,
+            java.util.UUID senderId) {
         if (service == null && phraseBook.isEmpty() && remoteTranslator == null) return false;
         LanguageTag source = remoteTranslator == null ? configuredSourceLanguage(sourceLocale)
                 : sourceLanguage(sourceLocale);
         if (body.codePointCount(0, body.length()) > (remoteTranslator == null
-                ? config.getTranslationMaximumMessageLength() : 4096)) return false;
+                ? config.getTranslationMaximumMessageLength() : 4096)) {
+            recordOutcome("MESSAGE_TOO_LONG");
+            return false;
+        }
         for (Player recipient : recipients) {
             DeliverySlot slot = reserve(recipient);
             if (slot == null) {
+                recordOutcome("DELIVERY_QUEUE_SATURATED");
                 String original = compose(body, japanizeTemplate, japanizeText);
-                sendIfConnected(recipient,
+                sendIfConnected(recipient, senderId,
                         () -> sendNormal(recipient, original, format, displayName, clickable));
                 continue;
             }
             if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
+                recordOutcome("TRANSLATION_DISABLED");
                 String original = compose(body, japanizeTemplate, japanizeText);
-                slot.complete(() -> sendIfConnected(recipient,
+                slot.complete(() -> sendIfConnected(recipient, senderId,
                         () -> sendNormal(recipient, original, format, displayName, clickable)));
                 continue;
             }
             LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
-            if ((source == null && remoteTranslator == null) || target == null
-                    || (source != null && sameLanguage(source, target))) {
+            if (source == null && remoteTranslator == null) {
+                recordOutcome("SOURCE_LANGUAGE_UNKNOWN");
+                String original = compose(body, japanizeTemplate, japanizeText);
+                slot.complete(() -> sendIfConnected(recipient, senderId,
+                        () -> sendNormal(recipient, original, format, displayName, clickable)));
+                continue;
+            }
+            if (target == null) {
+                recordOutcome("TARGET_LANGUAGE_UNAVAILABLE");
+                String original = compose(body, japanizeTemplate, japanizeText);
+                slot.complete(() -> sendIfConnected(recipient, senderId,
+                        () -> sendNormal(recipient, original, format, displayName, clickable)));
+                continue;
+            }
+            if (source != null && sameLanguage(source, target)) {
+                recordOutcome("SAME_LANGUAGE");
                 String rendered = compose(body, japanizeTemplate, japanizeText);
-                slot.complete(() -> sendIfConnected(recipient,
+                slot.complete(() -> sendIfConnected(recipient, senderId,
                         () -> sendNormal(recipient, rendered, format, displayName, clickable)));
                 continue;
             }
@@ -661,12 +710,12 @@ final class PaperTranslationDispatcher implements AutoCloseable {
                 translate(body, source, target, recipient.getUniqueId(), "", sourceLocale).whenComplete((result, failure) -> {
                     String translated = compose(failure == null ? translatedDisplay(result, body) : body,
                             japanizeTemplate, japanizeText);
-                    slot.complete(() -> sendIfConnected(recipient,
+                    slot.complete(() -> sendIfConnected(recipient, senderId,
                             () -> sendNormal(recipient, translated, format, displayName, clickable)));
                 });
             } catch (RuntimeException failed) {
                 String original = compose(body, japanizeTemplate, japanizeText);
-                slot.complete(() -> sendIfConnected(recipient,
+                slot.complete(() -> sendIfConnected(recipient, senderId,
                         () -> sendNormal(recipient, original, format, displayName, clickable)));
             }
         }
@@ -690,11 +739,16 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             return remoteTranslator.translate(recipient, channelId,
                     source == null ? originalSourceLanguage : source.value(), target, body)
                     .thenApply(result -> {
-                        if (result != null) reportFallback(result.status());
+                        if (result != null) {
+                            recordOutcome(result.status().name());
+                            reportFallback(result.status());
+                        }
                         return result;
                     })
-                    .exceptionally(failure -> TranslationResult.original(body,
-                            TranslationResult.Status.FALLBACK_PROVIDER_ERROR));
+                    .exceptionally(failure -> {
+                        recordOutcome(TranslationResult.Status.FALLBACK_PROVIDER_ERROR.name());
+                        return TranslationResult.original(body, TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
+                    });
         }
         source = allowedLanguage(source);
         target = allowedLanguage(target);
@@ -712,12 +766,24 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
         return service.translate(new TranslationRequest(body, source, target, profile)).handle((result, failure) -> {
             if (failure != null || result == null) {
+                recordOutcome(TranslationResult.Status.FALLBACK_PROVIDER_ERROR.name());
                 reportFallback(TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
                 return TranslationResult.original(body, TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
             }
+            recordOutcome(result.status().name());
             reportFallback(result.status());
             return result;
         });
+    }
+
+    String diagnosticSummary() {
+        return observedOutcomes.entrySet().stream().filter(entry -> entry.getValue().sum() > 0)
+                .sorted(Map.Entry.comparingByKey())
+                .map(entry -> entry.getKey() + ":" + entry.getValue().sum()).toList().toString();
+    }
+
+    private void recordOutcome(String outcome) {
+        observedOutcomes.computeIfAbsent(outcome, ignored -> new LongAdder()).increment();
     }
 
     java.util.concurrent.CompletableFuture<Optional<String>> translateForExternalTarget(
@@ -730,10 +796,25 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         LanguageTag source = remoteTranslator == null ? allowedLanguage(sourceLanguage(sourceLocale))
                 : sourceLanguage(sourceLocale);
         LanguageTag allowedTarget = remoteTranslator == null ? allowedLanguage(target) : target;
-        if (body == null || body.isBlank() || body.codePointCount(0, body.length()) > (remoteTranslator == null
-                ? config.getTranslationMaximumMessageLength() : 4096)
-                || (source == null && remoteTranslator == null) || allowedTarget == null
-                || (source != null && sameLanguage(source, allowedTarget))) {
+        if (body == null || body.isBlank()) {
+            recordOutcome("EMPTY_INPUT");
+            return java.util.concurrent.CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (body.codePointCount(0, body.length()) > (remoteTranslator == null
+                ? config.getTranslationMaximumMessageLength() : 4096)) {
+            recordOutcome("MESSAGE_TOO_LONG");
+            return java.util.concurrent.CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (source == null && remoteTranslator == null) {
+            recordOutcome("SOURCE_LANGUAGE_UNKNOWN");
+            return java.util.concurrent.CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (allowedTarget == null) {
+            recordOutcome("TARGET_LANGUAGE_UNAVAILABLE");
+            return java.util.concurrent.CompletableFuture.completedFuture(Optional.empty());
+        }
+        if (source != null && sameLanguage(source, allowedTarget)) {
+            recordOutcome("SAME_LANGUAGE");
             return java.util.concurrent.CompletableFuture.completedFuture(Optional.empty());
         }
         return translate(body, source, allowedTarget, null, channelId, sourceLocale).thenApply(result ->
@@ -864,8 +945,12 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         }
     }
 
-    private static void sendIfConnected(Player recipient, Runnable action) {
-        if (Bukkit.getPlayer(recipient.getUniqueId()) == recipient && recipient.isOnline()) action.run();
+    private static void sendIfConnected(Player recipient, java.util.UUID senderId, Runnable action) {
+        if (Bukkit.getPlayer(recipient.getUniqueId()) != recipient || !recipient.isOnline()) return;
+        PaperIntegrationService integration = PaperIntegrationService.current();
+        if (senderId != null && (integration == null
+                || integration.isPlayerIgnoring(recipient.getUniqueId(), senderId))) return;
+        action.run();
     }
 
     private static void scheduleBatch(Player recipient, DeliveryQueue queue) {

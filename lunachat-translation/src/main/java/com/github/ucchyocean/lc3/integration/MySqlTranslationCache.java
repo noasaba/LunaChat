@@ -127,6 +127,22 @@ public final class MySqlTranslationCache implements TranslationCache {
         }
     }
 
+    @Override
+    public int purgeExpired(long cutoffMillis, int limit) {
+        if (limit < 1) return 0;
+        String sql = "DELETE FROM `" + tableName
+                + "` WHERE stored_at_ms < ? ORDER BY stored_at_ms ASC LIMIT ?";
+        try (Connection connection = pool.getConnection();
+                PreparedStatement purge = connection.prepareStatement(sql)) {
+            purge.setQueryTimeout(queryTimeoutSeconds);
+            purge.setLong(1, cutoffMillis);
+            purge.setInt(2, limit);
+            return purge.executeUpdate();
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not purge expired translation cache entries", failure);
+        }
+    }
+
     private void initializeSchema() throws SQLException {
         String create = "CREATE TABLE IF NOT EXISTS `" + tableName + "` ("
                 + "cache_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, "

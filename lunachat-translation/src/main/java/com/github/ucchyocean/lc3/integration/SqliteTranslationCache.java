@@ -119,6 +119,22 @@ public final class SqliteTranslationCache implements TranslationCache {
         }
     }
 
+    @Override
+    public synchronized int purgeExpired(long cutoffMillis, int limit) {
+        if (limit < 1) return 0;
+        String sql = "DELETE FROM translation_cache WHERE rowid IN ("
+                + "SELECT rowid FROM translation_cache WHERE stored_at_ms < ? "
+                + "ORDER BY stored_at_ms ASC, rowid ASC LIMIT ?)";
+        try (PreparedStatement purge = connection.prepareStatement(sql)) {
+            purge.setQueryTimeout(queryTimeoutSeconds);
+            purge.setLong(1, cutoffMillis);
+            purge.setInt(2, limit);
+            return purge.executeUpdate();
+        } catch (SQLException failure) {
+            throw new IllegalStateException("Could not purge expired translation cache entries", failure);
+        }
+    }
+
     private static String predicates() {
         return "source_text = ? AND source_language = ? AND target_language = ? AND provider = ? AND model = ? AND prompt_version = ?";
     }

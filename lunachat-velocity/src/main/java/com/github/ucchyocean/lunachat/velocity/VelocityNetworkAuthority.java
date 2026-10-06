@@ -41,6 +41,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -150,6 +151,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private static final int MAX_PENDING_TRANSLATION_REQUESTS = 512;
     private final java.util.concurrent.Semaphore translationSlots =
             new java.util.concurrent.Semaphore(MAX_PENDING_TRANSLATION_REQUESTS);
+    private final ConcurrentHashMap<String, LongAdder> translationClosedReasons = new ConcurrentHashMap<>();
     private AutoCloseable externalTranslationDemandSubscription;
 
     VelocityNetworkAuthority(ProxyServer proxy, Logger logger, ChannelIdentifier channel,
@@ -273,6 +275,10 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 + sessions.size() + ", synchronizedBackends=" + synchronizedNodes.size() + ", synchronizedNodes="
                 + synchronizedNodes + ", unsynchronizedNodes=" + unsynchronizedNodes + ", revision="
                 + memberships.snapshot().revision() + ", translation=" + translation.status()
+                + ", translationClosedReasons=" + translationClosedReasons.entrySet().stream()
+                        .filter(entry -> entry.getValue().sum() > 0)
+                        .sorted(Map.Entry.comparingByKey())
+                        .map(entry -> entry.getKey() + ":" + entry.getValue().sum()).toList()
                 + ", translationPhrases=" + translationPhraseStore.list(0).total();
     }
 
@@ -314,10 +320,12 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             return "LunaChat config reload rejected; current config kept (translation phrase file could not be read)";
         }
         VelocityTranslationRuntime previous = translationRuntime;
+        if (previous != null) previous.retire();
+        replacement.inheritRateBudget(previous);
         translationRuntime = replacement;
-        if (previous != null) previous.close();
         return "LunaChat live config reloaded: " + replacement.status()
-                + ", translationPhrases=" + reloadedPhrases;
+                + ", translationPhrases=" + reloadedPhrases
+                + ". Active requests on the previous provider are draining; queued requests fall back to original text.";
     }
 
     private static byte[] fingerprint(byte[] secret) {
@@ -368,11 +376,17 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     throw new FrameAuthenticationException("channel catalog acknowledgement mismatch");
                 }
                 Session session = sessions.get(sourceNode);
+                boolean catalogWasSynchronized = isCatalogSynchronized(sourceNode);
                 sessions.put(sourceNode, new Session(session.id(), session.epoch(), acknowledged.revision()));
                 ReliableOutbox presenceOutbox = presenceOutboxes.get(sourceNode);
-                if (presenceOutbox != null) presenceOutbox.clear();
-                presenceResyncPending.remove(sourceNode);
-                if (protocolVersion >= 7) sendPresenceSnapshot(sourceNode);
+                boolean presenceResyncAcknowledged =
+                        NetworkProtocol.PRESENCE_RESYNC_STATE_MARKER.equals(frame.logicalMessageId());
+                boolean presenceDirectoryRebuilt = !catalogWasSynchronized || presenceResyncAcknowledged;
+                if (presenceOutbox != null && presenceDirectoryRebuilt) {
+                    presenceOutbox.clear();
+                }
+                if (presenceResyncAcknowledged) presenceResyncPending.remove(sourceNode);
+                if (protocolVersion >= 7 && presenceDirectoryRebuilt) sendPresenceSnapshot(sourceNode);
             } else if (frame.type() == FrameType.MEMBER_CHANGE && frame.logicalMessageId() != null) {
                 // Only authenticated server connections reach this path. Paper
                 // invokes it after its existing command permissions/events.
@@ -495,9 +509,10 @@ final class VelocityNetworkAuthority implements AutoCloseable {
 
     private void handleTranslationRequest(String sourceNode, SecureFrame frame) throws IOException {
         TranslationRpcCodec.Request request = translationRpc.decodeRequest(frame.payload());
+        VelocityTranslationRuntime requestRuntime = translationRuntime;
         TranslationRequestKey key = new TranslationRequestKey(sourceNode, frame.sessionId(), frame.logicalMessageId());
         if (!isCatalogSynchronized(sourceNode)) {
-            sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_CLOSED);
+            rejectTranslationRequest(sourceNode, frame, request, "CATALOG_NOT_SYNCHRONIZED");
             return;
         }
         if (!translationSlots.tryAcquire()) {
@@ -514,54 +529,65 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         if (request.recipient() != null) {
             var player = proxy.getPlayer(request.recipient()).orElse(null);
             if (player == null || !player.isActive() || !sourceNode.equals(currentServerName(player))) {
-                completeTranslationRequest(key, sourceNode, frame, request, null,
-                        TranslationResult.Status.FALLBACK_CLOSED);
+                rejectTranslationRequest(key, sourceNode, frame, request, "RECIPIENT_UNAVAILABLE_OR_MOVED");
                 return;
             }
             PlayerPreferencesCodec.Preferences preferences = playerPreferenceStore.get(request.recipient());
-            LanguageTag selected = preferences.translationLanguage() == null
-                    ? LanguageTag.parse(player.getEffectiveLocale().toLanguageTag()).orElse(null)
-                    : LanguageTag.parse(preferences.translationLanguage()).orElse(null);
-            selected = translationRuntime.resolveAllowedLanguage(selected);
-            if (!preferences.translationEnabled() || selected == null || target == null
-                    || !sameLanguage(selected, target)) {
-                completeTranslationRequest(key, sourceNode, frame, request, null,
-                        TranslationResult.Status.FALLBACK_CLOSED);
+            LanguageTag requestedTarget = requestRuntime.resolveAllowedLanguage(target);
+            LanguageTag selectedPreference = preferences.translationLanguage() == null ? null
+                    : requestRuntime.resolveAllowedLanguage(
+                            LanguageTag.parse(preferences.translationLanguage()).orElse(null));
+            // Paper observes the connected client's locale directly and selects
+            // the target for each local recipient. Velocity's effective locale
+            // may still be the proxy fallback during join/transfer, so using it
+            // as a second authority creates false CLOSED results. An explicit
+            // persisted user choice remains authoritative on both sides.
+            if (!preferences.translationEnabled()) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "TRANSLATION_DISABLED");
                 return;
             }
-            target = selected;
+            if (requestedTarget == null) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "TARGET_LANGUAGE_NOT_ALLOWED");
+                return;
+            }
+            if (preferences.translationLanguage() != null
+                    && (selectedPreference == null || !sameLanguage(selectedPreference, requestedTarget))) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "EXPLICIT_TARGET_MISMATCH");
+                return;
+            }
+            target = requestedTarget;
         } else {
             com.github.ucchyocean.lunachat.api.ChannelId channelId;
             try { channelId = new com.github.ucchyocean.lunachat.api.ChannelId(request.channelId()); }
             catch (IllegalArgumentException invalid) {
-                completeTranslationRequest(key, sourceNode, frame, request, null,
-                        TranslationResult.Status.FALLBACK_CLOSED);
+                rejectTranslationRequest(key, sourceNode, frame, request, "EXTERNAL_CHANNEL_INVALID");
                 return;
             }
-            target = translationRuntime.resolveAllowedLanguage(target);
-            if (target == null || !externalTranslationDemanded(channelId, target)) {
-                completeTranslationRequest(key, sourceNode, frame, request, null,
-                        TranslationResult.Status.FALLBACK_CLOSED);
+            target = requestRuntime.resolveAllowedLanguage(target);
+            if (target == null) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "TARGET_LANGUAGE_NOT_ALLOWED");
+                return;
+            }
+            if (!externalTranslationDemanded(channelId, target)) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "NO_EXTERNAL_TRANSLATION_DEMAND");
                 return;
             }
         }
-        if (!translationRuntime.enabled()) {
-            completeTranslationRequest(key, sourceNode, frame, request, null,
-                    TranslationResult.Status.FALLBACK_CLOSED);
+        if (!requestRuntime.enabled()) {
+            rejectTranslationRequest(key, sourceNode, frame, request, "TRANSLATION_DISABLED");
             return;
         }
         if (request.text().codePointCount(0, request.text().length())
-                > translationRuntime.maximumMessageLength()) {
-            completeTranslationRequest(key, sourceNode, frame, request, null,
-                    TranslationResult.Status.FALLBACK_CLOSED);
+                > requestRuntime.maximumMessageLength()) {
+            rejectTranslationRequest(key, sourceNode, frame, request, "MESSAGE_TOO_LONG");
             return;
         }
         LanguageTag source = LanguageTag.parse(request.sourceLanguage()).orElseGet(() ->
                 SourceLanguageDetector.detect(request.text()).flatMap(LanguageTag::parse).orElse(null));
-        source = translationRuntime.resolveAllowedLanguage(source);
+        String sourceFailureReason = source == null ? "SOURCE_LANGUAGE_UNDETECTED" : "SOURCE_LANGUAGE_NOT_ALLOWED";
+        source = requestRuntime.resolveAllowedLanguage(source);
         if (source == null) {
-            completeTranslationRequest(key, sourceNode, frame, request, null,
-                    TranslationResult.Status.FALLBACK_CLOSED);
+            rejectTranslationRequest(key, sourceNode, frame, request, sourceFailureReason);
             return;
         }
         String phrase = translationPhraseStore.find(request.text(), source, target);
@@ -572,15 +598,33 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         }
         LanguageTag resolvedTarget = target;
         LanguageTag resolvedSource = source;
-        translationRuntime.translate(request.text(), resolvedSource, resolvedTarget)
+        requestRuntime.translate(request.text(), resolvedSource, resolvedTarget)
                 .whenComplete((result, failure) -> {
                     TranslationResult completed = failure == null && result != null ? result
                             : TranslationResult.original(request.text(), TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
-                    if (!translationRequestStillValid(sourceNode, request, resolvedTarget)) {
+                    if (!translationRequestStillValid(sourceNode, request, resolvedTarget, requestRuntime)) {
+                        recordTranslationClosedReason("REQUEST_INVALIDATED");
                         completed = TranslationResult.original(request.text(), TranslationResult.Status.FALLBACK_CLOSED);
                     }
-                    completeTranslationRequest(key, sourceNode, frame, request, completed, null);
+                    completeTranslationRequest(key, sourceNode, frame, request, completed, null, requestRuntime);
                 });
+    }
+
+    private void rejectTranslationRequest(String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, String reason) {
+        recordTranslationClosedReason(reason);
+        sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_CLOSED);
+    }
+
+    private void rejectTranslationRequest(TranslationRequestKey key, String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, String reason) {
+        recordTranslationClosedReason(reason);
+        completeTranslationRequest(key, sourceNode, frame, request, null,
+                TranslationResult.Status.FALLBACK_CLOSED);
+    }
+
+    private void recordTranslationClosedReason(String reason) {
+        translationClosedReasons.computeIfAbsent(reason, ignored -> new LongAdder()).increment();
     }
 
     private void handleTranslationPhraseRequest(String sourceNode, SecureFrame frame) throws IOException {
@@ -606,7 +650,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     private boolean translationRequestStillValid(String sourceNode, TranslationRpcCodec.Request request,
-            LanguageTag expectedTarget) {
+            LanguageTag expectedTarget, VelocityTranslationRuntime requestRuntime) {
         Session session = sessions.get(sourceNode);
         if (session == null || !isCatalogSynchronized(sourceNode)) return false;
         if (request.recipient() == null) {
@@ -617,22 +661,29 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         if (player == null || !player.isActive() || !sourceNode.equals(currentServerName(player))) return false;
         PlayerPreferencesCodec.Preferences preferences = playerPreferenceStore.get(request.recipient());
         if (!preferences.translationEnabled()) return false;
-        LanguageTag selected = preferences.translationLanguage() == null
-                ? LanguageTag.parse(player.getEffectiveLocale().toLanguageTag()).orElse(null)
-                : LanguageTag.parse(preferences.translationLanguage()).orElse(null);
-        selected = translationRuntime.resolveAllowedLanguage(selected);
-        return selected != null && sameLanguage(selected, expectedTarget);
+        LanguageTag allowedTarget = requestRuntime.resolveAllowedLanguage(expectedTarget);
+        if (allowedTarget == null) return false;
+        if (preferences.translationLanguage() == null) return true;
+        LanguageTag selectedPreference = requestRuntime.resolveAllowedLanguage(
+                LanguageTag.parse(preferences.translationLanguage()).orElse(null));
+        return selectedPreference != null && sameLanguage(selectedPreference, allowedTarget);
     }
 
     private void completeTranslationRequest(TranslationRequestKey key, String sourceNode, SecureFrame frame,
             TranslationRpcCodec.Request request, TranslationResult result, TranslationResult.Status fallback) {
+        completeTranslationRequest(key, sourceNode, frame, request, result, fallback, translationRuntime);
+    }
+
+    private void completeTranslationRequest(TranslationRequestKey key, String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, TranslationResult result, TranslationResult.Status fallback,
+            VelocityTranslationRuntime outcomeRuntime) {
         if (pendingTranslationRequests.remove(key)) translationSlots.release();
         TranslationResult response = result == null
                 ? TranslationResult.original(request.text(), fallback == null
                         ? TranslationResult.Status.FALLBACK_CLOSED : fallback) : result;
         Session current = sessions.get(sourceNode);
         if (current == null || !current.id().equals(frame.sessionId()) || current.epoch() != frame.epoch()) return;
-        translationRuntime.recordOutcome(response, logger);
+        if (outcomeRuntime != null) outcomeRuntime.recordOutcome(response, logger);
         sendTranslationResult(sourceNode, frame, response.text(), response.status());
     }
 
@@ -1299,7 +1350,9 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private void sendState(String node) {
         Session session = sessions.get(node);
         if (session != null) {
-            sendNow(node, session.id(), session.epoch(), FrameType.STATE, null,
+            UUID logicalId = presenceResyncPending.contains(node)
+                    ? NetworkProtocol.PRESENCE_RESYNC_STATE_MARKER : null;
+            sendNow(node, session.id(), session.epoch(), FrameType.STATE, logicalId,
                     channelStates.encode(memberships.snapshot()), Instant.now().plusSeconds(30));
             sendExternalTranslationDemandState(node);
         }

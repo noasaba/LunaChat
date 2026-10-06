@@ -203,8 +203,10 @@ public class BukkitChannel extends Channel {
             sourceLocale = integration == null ? bukkit.getPlayer().getLocale()
                     : integration.playerLanguage(bukkit.getPlayer());
         }
-        if (integration != null && sourceLocale != null && !sourceLocale.isBlank()
-                && integration.dispatchTranslation(sourceLocale, message, recipients, format)) {
+        boolean sourceKnown = sourceLocale != null && !sourceLocale.isBlank();
+        boolean detectSourceOnVelocity = integration != null && integration.isNetworkEdge();
+        if (integration != null && (sourceKnown || detectSourceOnVelocity)
+                && integration.dispatchTranslation(sourceLocale, message, recipients, format, messageAuthorId)) {
             if (format != null) message = format.toLegacyText();
             else message = finalContent;
         } else if (format != null) {

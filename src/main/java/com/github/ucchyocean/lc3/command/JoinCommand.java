@@ -10,6 +10,7 @@ import com.github.ucchyocean.lc3.channel.Channel;
 import com.github.ucchyocean.lc3.member.ChannelMember;
 import com.github.ucchyocean.lc3.LunaChat;
 import com.github.ucchyocean.lc3.integration.PaperIntegrationService;
+import com.github.ucchyocean.lunachat.core.translation.SourceLanguageOverride;
 
 /**
  * joinコマンドの実行クラス
@@ -115,7 +116,8 @@ public class JoinCommand extends LunaChatSubCommand {
 
                 // 何かメッセージがあるなら、そのままチャット送信する
                 // TODO 要テスト
-                sender.chat(message.toString());
+                chatWithSourceOverride(message.toString(),
+                        body -> sender.chat(body));
 
                 return true;
             }
@@ -217,7 +219,7 @@ public class JoinCommand extends LunaChatSubCommand {
 
             // 何かメッセージがあるなら、そのままチャット送信する
             if (message.length() > 0 && hasSpeakPermission(sender, channelName)) {
-                channel.chat(sender, message.toString());
+                chatWithSourceOverride(channel, sender, message.toString());
                 return true;
             }
 
@@ -233,7 +235,7 @@ public class JoinCommand extends LunaChatSubCommand {
             // グローバルチャンネルで、何かメッセージがあるなら、そのままチャット送信する
             if (channel.isGlobalChannel() &&
                     message.length() > 0 && hasSpeakPermission(sender, channelName)) {
-                channel.chat(sender, message.toString());
+                chatWithSourceOverride(channel, sender, message.toString());
                 return true;
             }
 
@@ -297,5 +299,25 @@ public class JoinCommand extends LunaChatSubCommand {
     static boolean hasSpeakPermission(ChannelMember sender, String channelName) {
         String node = PERMISSION_SPEAK_PREFIX + "." + channelName;
         return !sender.isPermissionSet(node) || sender.hasPermission(node);
+    }
+
+    private static void chatWithSourceOverride(Channel channel, ChannelMember sender, String message) {
+        chatWithSourceOverride(message, body -> channel.chat(sender, body));
+    }
+
+    private static void chatWithSourceOverride(String message, java.util.function.Consumer<String> chat) {
+        SourceLanguageOverride.ParsedMessage parsed = SourceLanguageOverride.parse(message).orElse(null);
+        if (parsed == null) {
+            chat.accept(message);
+            return;
+        }
+
+        PaperIntegrationService integration = PaperIntegrationService.current();
+        Runnable send = () -> chat.accept(parsed.text());
+        if (integration == null) {
+            send.run();
+        } else {
+            integration.withSourceLocale(parsed.sourceLanguage().value(), send);
+        }
     }
 }

@@ -21,6 +21,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Bounded, provider-neutral asynchronous translation with fail-open results. */
 public final class TranslationService implements AutoCloseable {
     private static final int REQUIRED_CACHE_CONFIRMATIONS = 2;
+    private static final long CACHE_PROBE_INITIAL_BACKOFF_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private static final long CACHE_PROBE_MAX_BACKOFF_NANOS = TimeUnit.MINUTES.toNanos(5);
+    private static final int EXPIRED_CACHE_PURGE_BATCH_SIZE = 500;
 
     public record Config(int cacheMaximumSize, int cacheMaximumTextLength, Duration cacheTtl, Duration timeout,
             int executorThreads, int queueCapacity, int maximumConcurrentRequests,
@@ -89,11 +92,17 @@ public final class TranslationService implements AutoCloseable {
     private final TranslationCache cache;
     private final boolean cacheRequired;
     private final AtomicBoolean cacheUnavailable = new AtomicBoolean();
+    private final Object cacheRecoveryLock = new Object();
+    private boolean cacheProbeInFlight;
+    private long cacheProbeNotBeforeNanos;
+    private long cacheProbeBackoffNanos = CACHE_PROBE_INITIAL_BACKOFF_NANOS;
     private final ThreadPoolExecutor executor;
     private final Semaphore concurrency;
     private final ConcurrentHashMap<Key, Flight> inFlight = new ConcurrentHashMap<>();
     private final ScheduledThreadPoolExecutor deadlineExecutor;
+    private final ScheduledThreadPoolExecutor cacheMaintenanceExecutor;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean accepting = new AtomicBoolean(true);
     private final Object guard = new Object();
     private double rateTokens;
     private long lastRefillNanos = System.nanoTime();
@@ -116,7 +125,9 @@ public final class TranslationService implements AutoCloseable {
         this.cache = Objects.requireNonNull(cache, "cache");
         this.cacheRequired = cacheRequired;
         this.concurrency = new Semaphore(config.maximumConcurrentRequests());
-        this.rateTokens = config.requestsPerMinute();
+        // Start empty except for one admission so a restart/reload cannot turn
+        // a full minute of budget into an immediate paid-request burst.
+        this.rateTokens = config.requestsPerMinute() == 0 ? 0.0 : 1.0;
         ThreadFactory factory = task -> {
             Thread thread = new Thread(task, "lunachat-translation");
             thread.setDaemon(true);
@@ -132,6 +143,19 @@ public final class TranslationService implements AutoCloseable {
         };
         this.deadlineExecutor = new ScheduledThreadPoolExecutor(1, deadlineFactory);
         this.deadlineExecutor.setRemoveOnCancelPolicy(true);
+        ThreadFactory maintenanceFactory = task -> {
+            Thread thread = new Thread(task, "lunachat-translation-cache-maintenance");
+            thread.setDaemon(true);
+            return thread;
+        };
+        this.cacheMaintenanceExecutor = new ScheduledThreadPoolExecutor(1, maintenanceFactory);
+        this.cacheMaintenanceExecutor.setRemoveOnCancelPolicy(true);
+        if (!config.cacheTtl().isZero()) {
+            // Delete only a bounded batch at a time. Reads still enforce TTL immediately;
+            // this task also removes expired rows that are never requested again.
+            this.cacheMaintenanceExecutor.scheduleWithFixedDelay(this::purgeExpiredCacheSafely,
+                    1, 10, TimeUnit.MINUTES);
+        }
     }
 
     public TranslationService(TranslationProvider provider) {
@@ -149,52 +173,56 @@ public final class TranslationService implements AutoCloseable {
             return CompletableFuture.completedFuture(new TranslationResult(request.text(),
                     TranslationResult.Status.SKIPPED_NO_TRANSLATABLE_TEXT));
         }
-        if (closed.get()) return fallback(request.text(), TranslationResult.Status.FALLBACK_CLOSED);
-
         String normalized = normalize(request.text());
         Key key = new Key(normalized, request.sourceLanguage(), request.targetLanguage(), request.profile());
+        synchronized (guard) {
+            // Serialize registration with retirement. Otherwise a request can pass
+            // admission, miss retire()'s inFlight sweep, then run on the old runtime.
+            if (closed.get() || !accepting.get()) {
+                return fallback(request.text(), TranslationResult.Status.FALLBACK_CLOSED);
+            }
+            long timeoutNanos = config.timeout().toNanos();
+            Flight flight = new Flight(System.nanoTime() + timeoutNanos);
+            Flight existing = inFlight.putIfAbsent(key, flight);
+            if (existing != null) return forRequest(existing.result, request.text());
 
-        long timeoutNanos = config.timeout().toNanos();
-        Flight flight = new Flight(System.nanoTime() + timeoutNanos);
-        Flight existing = inFlight.putIfAbsent(key, flight);
-        if (existing != null) return forRequest(existing.result, request.text());
-
-        TranslationRequest normalizedRequest = new TranslationRequest(normalized, request.sourceLanguage(),
-                request.targetLanguage(), request.profile());
-        FutureTask<Void> worker = new FutureTask<>(() -> {
+            TranslationRequest normalizedRequest = new TranslationRequest(normalized, request.sourceLanguage(),
+                    request.targetLanguage(), request.profile());
+            FutureTask<Void> worker = new FutureTask<>(() -> {
+                try {
+                    translateOnWorker(key, normalizedRequest, flight);
+                } finally {
+                    inFlight.remove(key, flight);
+                }
+                return null;
+            });
+            flight.setWorker(worker);
             try {
-                translateOnWorker(key, normalizedRequest, flight);
-            } finally {
+                flight.setDeadlineTask(deadlineExecutor.schedule(() -> expire(key, flight),
+                        timeoutNanos, TimeUnit.NANOSECONDS));
+            } catch (RejectedExecutionException stopped) {
+                finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED));
                 inFlight.remove(key, flight);
+                return forRequest(flight.result, request.text());
             }
-            return null;
-        });
-        flight.setWorker(worker);
-        try {
-            flight.setDeadlineTask(deadlineExecutor.schedule(() -> expire(key, flight),
-                    timeoutNanos, TimeUnit.NANOSECONDS));
-        } catch (RejectedExecutionException stopped) {
-            finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED));
-            inFlight.remove(key, flight);
-            return forRequest(flight.result, request.text());
-        }
-        if (flight.result.isDone()) {
-            executor.remove(worker);
-            worker.cancel(false);
-            inFlight.remove(key, flight);
-            return forRequest(flight.result, request.text());
-        }
-        try {
-            executor.execute(worker);
-            if (flight.result.isDone() && worker.isCancelled()) {
+            if (flight.result.isDone()) {
                 executor.remove(worker);
+                worker.cancel(false);
+                inFlight.remove(key, flight);
+                return forRequest(flight.result, request.text());
+            }
+            try {
+                executor.execute(worker);
+                if (flight.result.isDone() && worker.isCancelled()) {
+                    executor.remove(worker);
+                    inFlight.remove(key, flight);
+                }
+            } catch (RejectedExecutionException full) {
+                finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_OVERLOADED));
                 inFlight.remove(key, flight);
             }
-        } catch (RejectedExecutionException full) {
-            finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_OVERLOADED));
-            inFlight.remove(key, flight);
+            return forRequest(flight.result, request.text());
         }
-        return forRequest(flight.result, request.text());
     }
 
     private void expire(Key key, Flight flight) {
@@ -209,7 +237,7 @@ public final class TranslationService implements AutoCloseable {
 
     private void translateOnWorker(Key key, TranslationRequest request, Flight flight) {
         if (flight.result.isDone()) return;
-        if (closed.get()) {
+        if (closed.get() || !accepting.get()) {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED));
             return;
         }
@@ -217,15 +245,20 @@ public final class TranslationService implements AutoCloseable {
         TranslationCache.Entry cached = null;
         boolean cacheable = request.text().codePointCount(0, request.text().length())
                 <= config.cacheMaximumTextLength();
+        boolean cacheProbe = false;
         if (cacheable && cacheRequired && cacheUnavailable.get()) {
-            finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE));
-            return;
+            cacheProbe = tryBeginCacheProbe();
+            if (!cacheProbe) {
+                finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE));
+                return;
+            }
         }
         try {
             if (cacheable) cached = cache.get(cacheKey);
+            if (cacheProbe) markCacheAvailable();
         } catch (RuntimeException unavailable) {
             if (cacheable && cacheRequired) {
-                cacheUnavailable.set(true);
+                markCacheUnavailable(cacheProbe);
                 finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE));
                 return;
             }
@@ -278,7 +311,7 @@ public final class TranslationService implements AutoCloseable {
             if (cacheable) {
                 try { cache.put(cacheKey, translated, System.currentTimeMillis()); }
                 catch (RuntimeException ignored) {
-                    if (cacheRequired) cacheUnavailable.set(true);
+                    if (cacheRequired) markCacheUnavailable(false);
                 }
             }
             // The independent deadline task completes the request if a cache write stalls.
@@ -299,7 +332,7 @@ public final class TranslationService implements AutoCloseable {
 
     private TranslationResult.Status admissionRejection() {
         synchronized (guard) {
-            if (closed.get()) return TranslationResult.Status.FALLBACK_CLOSED;
+            if (closed.get() || !accepting.get()) return TranslationResult.Status.FALLBACK_CLOSED;
             long now = System.nanoTime();
             if (circuitOpenUntilNanos > now) return TranslationResult.Status.FALLBACK_CIRCUIT_OPEN;
             if (circuitOpenUntilNanos != 0L) {
@@ -317,7 +350,8 @@ public final class TranslationService implements AutoCloseable {
     private void refillTokens(long now) {
         long elapsed = Math.max(0L, now - lastRefillNanos);
         double perNano = config.requestsPerMinute() / 60_000_000_000.0;
-        rateTokens = Math.min(config.requestsPerMinute(), rateTokens + elapsed * perNano);
+        double burstCapacity = config.requestsPerMinute() == 0 ? 0.0 : 1.0;
+        rateTokens = Math.min(burstCapacity, rateTokens + elapsed * perNano);
         lastRefillNanos = now;
     }
 
@@ -344,6 +378,51 @@ public final class TranslationService implements AutoCloseable {
             if (deadlineTask != null) deadlineTask.cancel(false);
         }
         return completed;
+    }
+
+    private boolean tryBeginCacheProbe() {
+        synchronized (cacheRecoveryLock) {
+            if (!cacheUnavailable.get() || cacheProbeInFlight) return false;
+            long now = System.nanoTime();
+            if (cacheProbeNotBeforeNanos != 0L && now - cacheProbeNotBeforeNanos < 0L) return false;
+            cacheProbeInFlight = true;
+            cacheProbeNotBeforeNanos = Long.MAX_VALUE;
+            return true;
+        }
+    }
+
+    private void markCacheUnavailable(boolean failedProbe) {
+        synchronized (cacheRecoveryLock) {
+            cacheUnavailable.set(true);
+            long now = System.nanoTime();
+            if (failedProbe) {
+                long delay = cacheProbeBackoffNanos;
+                cacheProbeBackoffNanos = Math.min(CACHE_PROBE_MAX_BACKOFF_NANOS, delay * 2L);
+                cacheProbeInFlight = false;
+                cacheProbeNotBeforeNanos = now + delay;
+            } else if (cacheProbeNotBeforeNanos == 0L) {
+                cacheProbeNotBeforeNanos = now + CACHE_PROBE_INITIAL_BACKOFF_NANOS;
+            }
+        }
+    }
+
+    private void markCacheAvailable() {
+        synchronized (cacheRecoveryLock) {
+            cacheUnavailable.set(false);
+            cacheProbeInFlight = false;
+            cacheProbeNotBeforeNanos = 0L;
+            cacheProbeBackoffNanos = CACHE_PROBE_INITIAL_BACKOFF_NANOS;
+        }
+    }
+
+    private void purgeExpiredCacheSafely() {
+        if (closed.get() || config.cacheTtl().isZero()) return;
+        long cutoff = System.currentTimeMillis() - config.cacheTtl().toMillis();
+        try {
+            cache.purgeExpired(cutoff, EXPIRED_CACHE_PURGE_BATCH_SIZE);
+        } catch (RuntimeException ignored) {
+            // Expiry checks on reads remain authoritative; maintenance is best-effort.
+        }
     }
 
     private CompletableFuture<TranslationResult> forRequest(CompletableFuture<Outcome> flight, String original) {
@@ -381,6 +460,61 @@ public final class TranslationService implements AutoCloseable {
 
     public boolean isCacheAvailable() { return !cacheUnavailable.get(); }
 
+    /** Carries the remaining global RPM budget across an in-process config reload. */
+    public void inheritRateBudget(TranslationService previous) {
+        if (previous == null || previous == this) return;
+        long now = System.nanoTime();
+        double available;
+        int previousLimit;
+        synchronized (previous.guard) {
+            previousLimit = previous.config.requestsPerMinute();
+            if (previousLimit > 0) previous.refillTokens(now);
+            available = previous.rateTokens;
+        }
+        if (config.requestsPerMinute() == 0 || previousLimit == 0) return;
+        synchronized (guard) {
+            rateTokens = Math.min(1.0, available);
+            lastRefillNanos = now;
+        }
+    }
+
+    /** Stops new requests while allowing requests already accepted by this runtime to finish. */
+    public void retire() {
+        synchronized (guard) {
+            if (!accepting.compareAndSet(true, false)) return;
+        }
+        cacheMaintenanceExecutor.shutdownNow();
+        // Queued calls have not entered the provider yet; fail them open so a
+        // reload cannot drain an old paid-request queue alongside the new one.
+        inFlight.forEach((key, flight) -> {
+            FutureTask<Void> worker = flight.worker;
+            if (worker != null && executor.remove(worker)) {
+                worker.cancel(false);
+                finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED));
+                inFlight.remove(key, flight);
+            }
+        });
+        executor.shutdown();
+        Thread closer = new Thread(() -> {
+            try {
+                executor.awaitTermination(config.timeout().toMillis() + 1000L, TimeUnit.MILLISECONDS);
+                cacheMaintenanceExecutor.awaitTermination(config.timeout().toMillis() + 1000L,
+                        TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            if (!closed.compareAndSet(false, true)) return;
+            executor.shutdownNow();
+            deadlineExecutor.shutdownNow();
+            inFlight.forEach((key, flight) -> finish(key, flight,
+                    new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED)));
+            inFlight.clear();
+            try { cache.close(); } catch (RuntimeException ignored) {}
+        }, "lunachat-translation-runtime-retire");
+        closer.setDaemon(true);
+        closer.start();
+    }
+
     private static String script(String[] pieces) {
         for (String piece : pieces) if (piece.length() == 4) return piece;
         return "";
@@ -388,13 +522,23 @@ public final class TranslationService implements AutoCloseable {
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) return;
+        synchronized (guard) {
+            if (!closed.compareAndSet(false, true)) return;
+            accepting.set(false);
+        }
         executor.shutdownNow();
         deadlineExecutor.shutdownNow();
+        cacheMaintenanceExecutor.shutdownNow();
         inFlight.forEach((key, flight) -> finish(key, flight,
                 new Outcome(null, TranslationResult.Status.FALLBACK_CLOSED)));
         inFlight.clear();
         Thread closer = new Thread(() -> {
+            try {
+                cacheMaintenanceExecutor.awaitTermination(config.timeout().toMillis() + 1000L,
+                        TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
             try { cache.close(); } catch (RuntimeException ignored) {}
         }, "lunachat-translation-cache-close");
         closer.setDaemon(true);

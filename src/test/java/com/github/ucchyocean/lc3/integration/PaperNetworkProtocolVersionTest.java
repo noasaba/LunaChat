@@ -10,6 +10,6 @@ public class PaperNetworkProtocolVersionTest {
     public void channelAndSignedFrameAlwaysUseTheSameSharedVersion() {
         assertEquals(NetworkProtocol.VERSION, PaperNetworkEdge.PROTOCOL);
         assertEquals(NetworkProtocol.CHANNEL, PaperNetworkEdge.CHANNEL);
-        assertEquals("lunachat:network_v17", PaperNetworkEdge.CHANNEL);
+        assertEquals("lunachat:network_v18", PaperNetworkEdge.CHANNEL);
     }
 }

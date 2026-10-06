@@ -5,11 +5,12 @@ import com.github.ucchyocean.lunachat.api.AcceptedMessageContext;
 
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 
-/** Bounded, per-Paper ordering for messages whose outbound metadata is asynchronous. */
+/** Bounded per-Paper, per-channel ordering for messages with asynchronous outbound metadata. */
 final class OrderedMessagePublisher {
     record Reservation(long id) {}
 
@@ -39,8 +40,9 @@ final class OrderedMessagePublisher {
     private final int capacity;
     private final Consumer<OutboundMessage> delivery;
     private final Consumer<String> warning;
-    private final ArrayDeque<Slot> ordered = new ArrayDeque<>();
+    private final Map<String, ArrayDeque<Slot>> orderedByChannel = new LinkedHashMap<>();
     private final Map<Long, Slot> byId = new HashMap<>();
+    private int pendingCount;
     private long nextId;
     private boolean draining;
     private boolean closing;
@@ -55,11 +57,12 @@ final class OrderedMessagePublisher {
 
     synchronized Reservation reserve(AcceptedMessage message, String sourceLanguage, boolean networked) {
         Objects.requireNonNull(message, "message");
-        if (closing || closed || ordered.size() >= capacity) return null;
+        if (closing || closed || pendingCount >= capacity) return null;
         Reservation reservation = new Reservation(++nextId);
         Slot slot = new Slot(reservation, message, sourceLanguage, networked);
-        ordered.addLast(slot);
+        orderedByChannel.computeIfAbsent(message.channelId().value(), ignored -> new ArrayDeque<>()).addLast(slot);
         byId.put(reservation.id(), slot);
+        pendingCount++;
         return reservation;
     }
 
@@ -128,17 +131,29 @@ final class OrderedMessagePublisher {
         while (true) {
             Slot slot;
             synchronized (this) {
-                slot = ordered.peekFirst();
-                if (slot == null || !slot.ready) {
-                    if (closing && slot == null) {
+                String channel = null;
+                slot = null;
+                for (Map.Entry<String, ArrayDeque<Slot>> lane : orderedByChannel.entrySet()) {
+                    Slot head = lane.getValue().peekFirst();
+                    if (head != null && head.ready) {
+                        channel = lane.getKey();
+                        slot = head;
+                        break;
+                    }
+                }
+                if (slot == null) {
+                    if (closing && orderedByChannel.isEmpty()) {
                         closed = true;
                         byId.clear();
                     }
                     draining = false;
                     return;
                 }
-                ordered.removeFirst();
+                ArrayDeque<Slot> lane = orderedByChannel.get(channel);
+                lane.removeFirst();
+                if (lane.isEmpty()) orderedByChannel.remove(channel);
                 byId.remove(slot.reservation.id());
+                pendingCount--;
             }
             try {
                 delivery.accept(slot.outbound());
@@ -155,15 +170,15 @@ final class OrderedMessagePublisher {
         synchronized (this) {
             if (closed || closing) return;
             closing = true;
-            for (Slot slot : ordered) {
+            orderedByChannel.values().forEach(lane -> lane.forEach(slot -> {
                 slot.translations = Map.of();
                 slot.ready = true;
-            }
+            }));
         }
         drain();
     }
 
     synchronized int pendingCount() {
-        return ordered.size();
+        return pendingCount;
     }
 }

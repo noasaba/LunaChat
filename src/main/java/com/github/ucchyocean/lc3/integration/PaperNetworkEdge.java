@@ -52,6 +52,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     static final int PROTOCOL = NetworkProtocol.VERSION;
     private static final long AUTHORITY_LEASE_MILLIS = 25_000L;
     private static final Duration PREFERENCE_RESPONSE_LIFETIME = Duration.ofSeconds(15);
+    private static final long PREFERENCE_QUEUED_TIMEOUT_TICKS = 1200L;
     // Keep in sync with VelocityTranslationRuntime's accepted timeout-ms maximum (30 s).
     // The additional 5 s covers plugin-message scheduling and response transport.
     private static final Duration MAX_TRANSLATION_PROVIDER_TIMEOUT = Duration.ofSeconds(30);
@@ -335,17 +336,19 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         CompletableFuture<PlayerPreferencesCodec.State> completion = new CompletableFuture<>();
         preferenceLoads.put(owner, completion);
         queuedPreferenceLoads.add(owner);
-        if (isReady()) pumpPreferenceLoads();
+        if (preferenceReadCarrier() != null) pumpPreferenceLoads();
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             synchronized (PaperNetworkEdge.this) {
-                if (preferenceLoads.remove(owner, completion)) {
-                    queuedPreferenceLoads.remove(owner);
-                    cancelPreferenceRequests(owner, completion);
-                    completion.complete(new PlayerPreferencesCodec.State("TIMEOUT",
-                            integration.cachedPlayerPreferences(owner).preferences()));
-                }
+                if (preferenceLoads.get(owner) != completion) return;
+                boolean sent = preferenceRequests.values().stream().anyMatch(pending ->
+                        pending.owner().equals(owner) && pending.completion() == completion);
+                if (sent) return;
+                preferenceLoads.remove(owner, completion);
+                queuedPreferenceLoads.remove(owner);
+                completion.complete(new PlayerPreferencesCodec.State("TIMEOUT",
+                        integration.cachedPlayerPreferences(owner).preferences()));
             }
-        }, 300L);
+        }, PREFERENCE_QUEUED_TIMEOUT_TICKS);
         return completion;
     }
 
@@ -402,8 +405,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     }
 
     private synchronized void pumpPreferenceLoads() {
-        if (!isReady()) return;
-        Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
+        Player carrier = preferenceReadCarrier();
         if (carrier == null) return;
         var iterator = queuedPreferenceLoads.iterator();
         while (iterator.hasNext() && preferenceRequests.size() < 256) {
@@ -545,6 +547,21 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                 invalidatePlayerPreferences();
             } else if (frame.type() == FrameType.STATE && ready.get()) {
                 var catalog = channelStates.decode(frame.payload());
+                boolean presenceResync = NetworkProtocol.PRESENCE_RESYNC_STATE_MARKER.equals(
+                        frame.logicalMessageId());
+                if (catalogSynchronized.get() && catalog.equals(snapshot)) {
+                    // Authenticated heartbeats carry the same complete state. The
+                    // frame above refreshed the authority lease; keep chat readiness
+                    // and the live presence directory intact while acknowledging it.
+                    if (presenceResync) networkPlayers.reset();
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (catalogSynchronized.get() && catalog.equals(snapshot)) {
+                            send(player, FrameType.STATE, frame.logicalMessageId(), channelStates.encode(snapshot),
+                                    Instant.now().plusSeconds(30));
+                        }
+                    });
+                    return;
+                }
                 catalogSynchronized.set(false);
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     try {
@@ -558,7 +575,11 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                         // events missed while this edge was disconnected.
                         networkPlayers.reset();
                         catalogSynchronized.set(true);
-                        send(player, FrameType.STATE, null, channelStates.encode(snapshot), Instant.now().plusSeconds(30));
+                        // This full apply rebuilt the local directory; tell Velocity
+                        // that it is now safe to replace the authority-side outbox.
+                        UUID stateAcknowledgement = NetworkProtocol.PRESENCE_RESYNC_STATE_MARKER;
+                        send(player, FrameType.STATE, stateAcknowledgement, channelStates.encode(snapshot),
+                                Instant.now().plusSeconds(30));
                         Bukkit.getOnlinePlayers().forEach(online -> loadPlayerPreferences(online.getUniqueId()));
                     } catch (RuntimeException rejectedCatalog) {
                         catalogSynchronized.set(false);
@@ -801,6 +822,18 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     boolean isReady() {
         return ready.get() && catalogSynchronized.get() && !nodeId.isBlank()
                 && authorityLeaseValid(lastAuthorityFrameMillis, System.currentTimeMillis());
+    }
+
+    /**
+     * Preference reads are safe once this authenticated node session has a
+     * current authority lease and a plugin-message carrier. They do not depend
+     * on the chat catalog; preference mutations and chat/RPC paths still use
+     * {@link #isReady()}.
+     */
+    private Player preferenceReadCarrier() {
+        if (!ready.get() || nodeId.isBlank()
+                || !authorityLeaseValid(lastAuthorityFrameMillis, System.currentTimeMillis())) return null;
+        return Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
     }
 
     synchronized void invalidatePlayerPreferences() {

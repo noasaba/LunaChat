@@ -11,8 +11,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class LunaChatVelocityWireTest {
     @Test
-    void currentChannelIsWire17AndOlderWiresAreExplicitlyRejected() {
-        assertEquals("lunachat:network_v17", LunaChatVelocity.CHANNEL.getId());
+    void currentChannelIsWire18AndOlderWiresAreExplicitlyRejected() {
+        assertEquals("lunachat:network_v18", LunaChatVelocity.CHANNEL.getId());
         var plugin = new LunaChatVelocity(null, LoggerFactory.getLogger(getClass()), null);
         ChannelMessageSource source = (ChannelMessageSource) java.lang.reflect.Proxy.newProxyInstance(
                 ChannelMessageSource.class.getClassLoader(), new Class<?>[]{ChannelMessageSource.class},

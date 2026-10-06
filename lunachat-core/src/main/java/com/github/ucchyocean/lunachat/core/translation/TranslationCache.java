@@ -31,6 +31,11 @@ public interface TranslationCache extends AutoCloseable {
         return true;
     }
 
+    /** Removes at most {@code limit} entries older than the supplied cutoff. */
+    default int purgeExpired(long cutoffMillis, int limit) {
+        return 0;
+    }
+
     @Override
     default void close() {}
 }

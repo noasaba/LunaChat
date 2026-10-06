@@ -457,7 +457,8 @@ public class BukkitEventListener implements Listener {
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), format.toString(),
-                                event.getPlayer().getDisplayName(), true, japanizeTemplate, japanizeText);
+                                event.getPlayer().getDisplayName(), true, japanizeTemplate, japanizeText,
+                                event.getPlayer().getUniqueId());
                 format.replace("%msg", message);
                 comps = format.makeTextComponent();
                 if (!translated) {
@@ -490,7 +491,8 @@ public class BukkitEventListener implements Listener {
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), event.getFormat(),
-                                event.getPlayer().getDisplayName(), false, japanizeTemplate, japanizeText);
+                                event.getPlayer().getDisplayName(), false, japanizeTemplate, japanizeText,
+                                event.getPlayer().getUniqueId());
                 if (translated) event.setCancelled(true);
 
                 // 発言内容の設定

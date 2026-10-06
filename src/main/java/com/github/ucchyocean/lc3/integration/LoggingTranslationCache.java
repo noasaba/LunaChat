@@ -36,6 +36,11 @@ final class LoggingTranslationCache implements TranslationCache {
         catch (RuntimeException failure) { warn(failure); throw failure; }
     }
 
+    @Override public int purgeExpired(long cutoffMillis, int limit) {
+        try { return delegate.purgeExpired(cutoffMillis, limit); }
+        catch (RuntimeException failure) { warn(failure); throw failure; }
+    }
+
     private void warn(RuntimeException failure) {
         if (warned.compareAndSet(false, true)) {
             logger.warning("LunaChat translation cache I/O failed; translation will continue without that cache operation ("
