@@ -17,6 +17,45 @@ import static org.junit.Assert.assertTrue;
 
 public class LunaChatMessageCommandTest {
     @Test
+    public void privateMessageOverrideStripsPrefixAndKeepsExplicitSource() {
+        LunaChatMessageCommand.PreparedPrivateMessage prepared =
+                new LunaChatMessageCommand().preparePrivateMessage("!en test message");
+
+        assertEquals("test message", prepared.body());
+        assertEquals("en", prepared.explicitSourceLanguage());
+        assertEquals("en", prepared.sourceLanguageOr("ja"));
+    }
+
+    @Test
+    public void replyCommandUsesSharedPrivateMessageOverrideParser() {
+        LunaChatReplyCommand reply = new LunaChatReplyCommand();
+        LunaChatMessageCommand.PreparedPrivateMessage prepared =
+                reply.preparePrivateMessage("!en reply body");
+
+        assertEquals("reply body", prepared.body());
+        assertEquals("en", prepared.explicitSourceLanguage());
+    }
+
+    @Test
+    public void privateMessageWithoutOverrideKeepsBodyAndUsesDefaultSource() {
+        LunaChatMessageCommand.PreparedPrivateMessage prepared =
+                new LunaChatMessageCommand().preparePrivateMessage(" hello there ");
+
+        assertEquals("hello there", prepared.body());
+        assertTrue(prepared.explicitSourceLanguage().isEmpty());
+        assertEquals("ja", prepared.sourceLanguageOr("ja"));
+    }
+
+    @Test
+    public void unsupportedPrivateMessagePrefixIsPreserved() {
+        LunaChatMessageCommand.PreparedPrivateMessage prepared =
+                new LunaChatMessageCommand().preparePrivateMessage("!fr bonjour");
+
+        assertEquals("!fr bonjour", prepared.body());
+        assertTrue(prepared.explicitSourceLanguage().isEmpty());
+    }
+
+    @Test
     public void backendOutageIsNotReportedAsMissingPlayer() {
         RecordingMember sender = new RecordingMember();
 

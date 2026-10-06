@@ -184,32 +184,39 @@ public class BukkitEventListener implements Listener {
     private void processChatEvent(AsyncPlayerChatEvent event) {
 
         LunaChatConfig config = LunaChat.getConfig();
-        if (!config.isBungeePassThroughMode()) {
+        com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+        boolean legacyBungeePassThrough = shouldUseLegacyBungeePassThrough(config.isBungeePassThroughMode(),
+                integration != null && integration.isNetworkEdge());
+        if (!legacyBungeePassThrough) {
             var parsed = SourceLanguageOverride.parse(event.getMessage());
             if (parsed.isPresent()) {
                 SourceLanguageOverride.ParsedMessage override = parsed.orElseThrow();
                 event.setMessage(override.text());
-                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
-                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
                 if (integration != null) {
-                    integration.withSourceLocale(override.sourceLanguage().value(), () -> processChatEventBody(event));
+                    integration.withSourceLocale(override.sourceLanguage().value(),
+                            () -> processChatEventBody(event, legacyBungeePassThrough));
                 } else {
-                    processChatEventBody(event);
+                    processChatEventBody(event, legacyBungeePassThrough);
                 }
                 return;
             }
         }
 
-        processChatEventBody(event);
+        processChatEventBody(event, legacyBungeePassThrough);
     }
 
-    private void processChatEventBody(AsyncPlayerChatEvent event) {
+    static boolean shouldUseLegacyBungeePassThrough(boolean configured, boolean networkEdge) {
+        return configured && !networkEdge;
+    }
+
+    private void processChatEventBody(AsyncPlayerChatEvent event, boolean legacyBungeePassThrough) {
 
         LunaChatConfig config = LunaChat.getConfig();
         LunaChatAPI api = LunaChat.getAPI();
 
         // Bungeeパススルーモードなら、メッセージを返送して終了する
-        if ( config.isBungeePassThroughMode() ) {
+        if ( legacyBungeePassThrough ) {
 
             // メッセージの返送
             ChannelMember member = ChannelMember.getChannelMember(event.getPlayer());
@@ -446,11 +453,7 @@ public class BukkitEventListener implements Listener {
                 }
 
                 BaseComponent[] comps;
-                String sourceLocale = integration == null ? null : integration.currentSourceLocale();
-                if (sourceLocale == null || sourceLocale.isBlank()) {
-                    sourceLocale = integration == null ? event.getPlayer().getLocale()
-                            : integration.playerLanguage(event.getPlayer());
-                }
+                String sourceLocale = chatSourceLocale(integration, event.getPlayer());
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), format.toString(),
@@ -483,8 +486,9 @@ public class BukkitEventListener implements Listener {
                     event.setFormat(Utility.replaceColorCode(f));
                 }
 
+                String sourceLocale = chatSourceLocale(integration, event.getPlayer());
                 boolean translated = integration != null
-                        && integration.dispatchNormalTranslation(integration.playerLanguage(event.getPlayer()), translationBody,
+                        && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), event.getFormat(),
                                 event.getPlayer().getDisplayName(), false, japanizeTemplate, japanizeText);
                 if (translated) event.setCancelled(true);
@@ -498,6 +502,13 @@ public class BukkitEventListener implements Listener {
 
             return;
         }
+    }
+
+    private static String chatSourceLocale(
+            com.github.ucchyocean.lc3.integration.PaperIntegrationService integration, Player player) {
+        String fallback = integration == null ? player.getLocale() : integration.playerLanguage(player);
+        String explicit = integration == null ? null : integration.currentSourceLocale();
+        return SourceLanguageOverride.preferExplicitSource(explicit, fallback);
     }
 
     /**

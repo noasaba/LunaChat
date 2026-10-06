@@ -52,6 +52,12 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
     static final int PROTOCOL = NetworkProtocol.VERSION;
     private static final long AUTHORITY_LEASE_MILLIS = 25_000L;
     private static final Duration PREFERENCE_RESPONSE_LIFETIME = Duration.ofSeconds(15);
+    // Keep in sync with VelocityTranslationRuntime's accepted timeout-ms maximum (30 s).
+    // The additional 5 s covers plugin-message scheduling and response transport.
+    private static final Duration MAX_TRANSLATION_PROVIDER_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration TRANSLATION_RPC_TRANSPORT_MARGIN = Duration.ofSeconds(5);
+    static final Duration MAX_TRANSLATION_RPC_LIFETIME = MAX_TRANSLATION_PROVIDER_TIMEOUT
+            .plus(TRANSLATION_RPC_TRANSPORT_MARGIN);
     private static final int CANCELLED_PREFERENCE_RESPONSE_CAPACITY = 1024;
     private final LunaChatBukkit plugin;
     private final PaperIntegrationService integration;
@@ -216,7 +222,9 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                     return;
                 }
                 try {
-                    send(carrier, FrameType.TRANSLATION_REQUEST, requestId, payload, Instant.now().plusSeconds(5));
+                    Instant requestDeadline = translationRpcDeadline(Instant.now(),
+                            MAX_TRANSLATION_PROVIDER_TIMEOUT);
+                    send(carrier, FrameType.TRANSLATION_REQUEST, requestId, payload, requestDeadline);
                 } catch (RuntimeException sendFailure) {
                     PendingTranslation removed = removeTranslation(requestId);
                     if (removed != null) removed.completion().complete(TranslationResult.original(original,
@@ -227,7 +235,7 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
                     PendingTranslation pendingTranslation = removeTranslation(requestId);
                     if (pendingTranslation != null) pendingTranslation.completion().complete(TranslationResult.original(
                             original, TranslationResult.Status.FALLBACK_TIMEOUT));
-                }, 100L);
+                }, translationRpcTimeoutTicks(MAX_TRANSLATION_PROVIDER_TIMEOUT));
             });
         } catch (RuntimeException schedulerUnavailable) {
             PendingTranslation removed = removeTranslation(requestId);
@@ -241,6 +249,24 @@ final class PaperNetworkEdge implements PluginMessageListener, AutoCloseable {
         PendingTranslation removed = translationRequests.remove(id);
         if (removed != null) translationSlots.release();
         return removed;
+    }
+
+    static Instant translationRpcDeadline(Instant sentAt, Duration providerTimeout) {
+        return sentAt.plus(translationRpcLifetime(providerTimeout));
+    }
+
+    static Duration translationRpcLifetime(Duration providerTimeout) {
+        if (providerTimeout == null || providerTimeout.isNegative() || providerTimeout.isZero()) {
+            throw new IllegalArgumentException("provider timeout must be positive");
+        }
+        return providerTimeout.plus(TRANSLATION_RPC_TRANSPORT_MARGIN);
+    }
+
+    static long translationRpcTimeoutTicks(Duration providerTimeout) {
+        long timeoutMillis = translationRpcLifetime(providerTimeout).toMillis();
+        // Bukkit scheduler delays are measured in 50 ms ticks; round up so the
+        // local timeout cannot undercut the authenticated frame deadline.
+        return Math.max(1L, (timeoutMillis + 49L) / 50L);
     }
 
     CompletableFuture<TranslationPhraseCodec.State> requestTranslationPhrases(TranslationPhraseCodec.Request request) {

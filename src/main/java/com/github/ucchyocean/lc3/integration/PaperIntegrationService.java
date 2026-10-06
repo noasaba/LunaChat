@@ -31,7 +31,7 @@ import java.util.concurrent.CompletionStage;
 /** Paper discovery/lifecycle adapter around the platform-independent runtime. */
 public final class PaperIntegrationService {
     public enum ChannelCreationResult { CREATED, EXISTS, REJECTED, UNAVAILABLE }
-    private static final Duration MAX_EXTERNAL_TRANSLATION_WAIT = Duration.ofSeconds(5);
+    private static final Duration MAX_EXTERNAL_TRANSLATION_WAIT = PaperNetworkEdge.MAX_TRANSLATION_RPC_LIFETIME;
     private record Pending(AcceptedMessage proposed, CompletableFuture<AcceptedMessage> completion) {}
     private static volatile PaperIntegrationService current;
     private final LunaChatBukkit plugin;
@@ -348,6 +348,7 @@ public final class PaperIntegrationService {
     public UUID currentMessageAuthorId() { return messageAuthor.get(); }
 
     public boolean isTranslationActive() { return translation != null; }
+    public boolean isNetworkEdge() { return runtime.runtimeRole() == RuntimeRole.NETWORK_EDGE; }
 
     /** Reports this Paper process' local translation setup without revealing any credential values. */
     public String translationProviderStatus() {

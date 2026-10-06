@@ -23,6 +23,61 @@ import static org.junit.jupiter.api.Assertions.*;
 class VelocityPlayerPreferencesProtocolTest {
     @TempDir Path directory;
 
+    @Test void authenticatedOnlinePlayerCanReadPreferencesBeforeCatalogSyncButCannotMutate() throws Exception {
+        UUID owner = UUID.randomUUID();
+        ServerInfo info = new ServerInfo("backend-a", new InetSocketAddress("127.0.0.1", 25565));
+        ServerConnection connection = stub(ServerConnection.class, (method, args) ->
+                method.getName().equals("getServerInfo") ? info : defaultValue(method.getReturnType()));
+        com.velocitypowered.api.proxy.Player player = stub(com.velocitypowered.api.proxy.Player.class,
+                (method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> owner;
+                    case "isActive" -> true;
+                    case "getCurrentServer" -> Optional.of(connection);
+                    default -> defaultValue(method.getReturnType());
+                });
+        MinecraftChannelIdentifier channel = MinecraftChannelIdentifier.create(
+                "lunachat", "network_v" + NetworkProtocol.VERSION);
+        SecureFrameCodec secure = new SecureFrameCodec(NetworkProtocol.VERSION, new byte[32],
+                new ReplayWindow(128), Clock.systemUTC());
+        List<SecureFrame> sent = new ArrayList<>();
+        List<SecureFrame> attempts = new ArrayList<>();
+        RegisteredServer backend = registered(info, sent, attempts, secure);
+        ProxyServer proxy = stub(ProxyServer.class, (method, args) -> switch (method.getName()) {
+            case "getAllServers" -> List.of(backend);
+            case "getAllPlayers" -> List.of(player);
+            case "getServer" -> info.getName().equals(args[0]) ? Optional.of(backend) : Optional.empty();
+            case "getPlayer" -> owner.equals(args[0]) ? Optional.of(player) : Optional.empty();
+            default -> defaultValue(method.getReturnType());
+        });
+        AuthorityPlayerPreferencesStore seed = new AuthorityPlayerPreferencesStore(directory);
+        seed.update(PlayerPreferencesCodec.Mutation.translationLanguage(owner, "ja"));
+
+        try (VelocityNetworkAuthority authority = new VelocityNetworkAuthority(proxy,
+                LoggerFactory.getLogger(getClass()), channel, new AuthorityChannelStore(directory),
+                new byte[32], 32, 128)) {
+            UUID session = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 1, FrameType.HELLO, null, new byte[0]);
+            assertTrue(sent.stream().anyMatch(frame -> frame.type() == FrameType.STATE),
+                    "HELLO must leave a catalog snapshot awaiting Paper's acknowledgement");
+
+            PlayerPreferencesCodec codec = new PlayerPreferencesCodec();
+            UUID getId = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 2, FrameType.PLAYER_PREFERENCES_GET,
+                    getId, codec.encodeRequest(owner));
+            PlayerPreferencesCodec.State loaded = response(sent, codec, getId);
+            assertEquals("OK", loaded.status());
+            assertEquals("ja", loaded.preferences().translationLanguage());
+
+            UUID mutationId = UUID.randomUUID();
+            send(authority, secure, channel, info, session, 3, FrameType.PLAYER_PREFERENCES_SET,
+                    mutationId, codec.encodeMutation(PlayerPreferencesCodec.Mutation.translationLanguage(owner, "en")));
+            assertEquals("UNAVAILABLE", response(sent, codec, mutationId).status(),
+                    "preference mutations must remain gated on catalog synchronization");
+            assertEquals("ja", new AuthorityPlayerPreferencesStore(directory).get(owner).translationLanguage(),
+                    "an unsynchronized backend must not mutate the persisted preference");
+        }
+    }
+
     @Test void paperReadsAndAtomicallyUpdatesOnlyItsConnectedPlayersPreferences() throws Exception {
         UUID owner = UUID.randomUUID();
         UUID remoteOwner = UUID.randomUUID();

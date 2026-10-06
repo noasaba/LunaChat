@@ -22,4 +22,9 @@ public final class SourceLanguageOverride {
         if (textStart == message.length()) return Optional.empty();
         return Optional.of(new ParsedMessage(language, message.substring(textStart)));
     }
+
+    /** Uses a one-message explicit source before the sender's saved/client language. */
+    public static String preferExplicitSource(String explicitSource, String fallbackSource) {
+        return explicitSource == null || explicitSource.isBlank() ? fallbackSource : explicitSource;
+    }
 }

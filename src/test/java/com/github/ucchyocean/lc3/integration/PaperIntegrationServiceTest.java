@@ -76,9 +76,9 @@ public class PaperIntegrationServiceTest {
         assertEquals("AUTHORITY_CONNECTING", PaperIntegrationService.carrierDiagnostic(true));
     }
 
-    @Test public void outboundTranslationWaitNeverOutlivesMessageTtlOrFiveSecondCap() {
+    @Test public void outboundTranslationWaitNeverOutlivesMessageTtlOrTranslationRpcCap() {
         Instant now = Instant.parse("2026-10-05T00:00:00Z");
-        assertEquals(5_000L, PaperIntegrationService.outboundTranslationWaitMillis(now.plusSeconds(60), now));
+        assertEquals(35_000L, PaperIntegrationService.outboundTranslationWaitMillis(now.plusSeconds(60), now));
         assertEquals(250L, PaperIntegrationService.outboundTranslationWaitMillis(now.plusMillis(250), now));
         assertEquals(0L, PaperIntegrationService.outboundTranslationWaitMillis(now.minusSeconds(1), now));
     }

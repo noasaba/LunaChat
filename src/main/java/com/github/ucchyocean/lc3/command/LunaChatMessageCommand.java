@@ -21,6 +21,7 @@ import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMemberOther;
 import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
+import com.github.ucchyocean.lunachat.core.translation.SourceLanguageOverride;
 
 import net.md_5.bungee.api.chat.BaseComponent;
 
@@ -29,6 +30,19 @@ import net.md_5.bungee.api.chat.BaseComponent;
  * @author ucchy
  */
 public class LunaChatMessageCommand {
+
+    record PreparedPrivateMessage(String body, String explicitSourceLanguage) {
+        String sourceLanguageOr(String fallbackSourceLanguage) {
+            return SourceLanguageOverride.preferExplicitSource(explicitSourceLanguage, fallbackSourceLanguage);
+        }
+    }
+
+    PreparedPrivateMessage preparePrivateMessage(String message) {
+        String body = message == null ? "" : message.trim();
+        return SourceLanguageOverride.parse(body)
+                .map(parsed -> new PreparedPrivateMessage(parsed.text(), parsed.sourceLanguage().value()))
+                .orElseGet(() -> new PreparedPrivateMessage(body, ""));
+    }
 
     /**
      * コマンドを実行したときに呼び出されるメソッド
@@ -88,13 +102,16 @@ public class LunaChatMessageCommand {
     }
 
     private void sendTellMessageInternal(ChannelMember inviter, String invitedName, String message) {
+        PreparedPrivateMessage prepared = preparePrivateMessage(message);
+        String body = prepared.body();
 
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole()) && inviter instanceof ChannelMemberBukkit bukkit
                 && bukkit.getPlayer() != null) {
-            String body = message == null ? "" : message.trim();
             com.github.ucchyocean.lc3.LunaChatBukkit paper = (com.github.ucchyocean.lc3.LunaChatBukkit)LunaChat.getPlugin();
+            String sourceLanguage = prepared.sourceLanguageOr(
+                    paper.getIntegrationService().playerLanguage(bukkit.getPlayer()));
             paper.getIntegrationService().requestPrivate(bukkit.getPlayer().getUniqueId(),
-                    inviter.getName(), invitedName, body, paper.getIntegrationService().playerLanguage(bukkit.getPlayer())).whenComplete((result, error) ->
+                    inviter.getName(), invitedName, body, sourceLanguage).whenComplete((result, error) ->
                 org.bukkit.Bukkit.getScheduler().runTask(paper, () -> {
                     paper.getLogger().fine("PM request completed: status=" + (error == null && result != null ? result.status() : "ERROR"));
                     if (error != null || result == null) {
@@ -165,8 +182,20 @@ public class LunaChatMessageCommand {
         }
 
         // メッセージがあるなら送信する
-        if ( message.trim().length() > 0 ) {
-            channel.chat(inviter, message);
+        if (!body.isEmpty()) {
+            Channel targetChannel = channel;
+            Runnable send = () -> targetChannel.chat(inviter, body);
+            if (!prepared.explicitSourceLanguage().isBlank()) {
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+                if (integration != null) {
+                    integration.withSourceLocale(prepared.explicitSourceLanguage(), send);
+                } else {
+                    send.run();
+                }
+            } else {
+                send.run();
+            }
         }
 
         // 送信履歴を残す

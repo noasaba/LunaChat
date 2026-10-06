@@ -7,6 +7,7 @@ import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import org.bukkit.Bukkit;
 
+import java.util.List;
 import java.util.UUID;
 
 /** Lets each player override the translation target language or return to client auto-detection. */
@@ -38,7 +39,10 @@ public final class LocaleCommand extends LunaChatSubCommand {
             integration.playerTranslationPreferences(playerId).whenComplete((state, failure) ->
                     Bukkit.getScheduler().runTask(LunaChatBukkit.getInstance(), () -> {
                         if (failure != null || state == null || !"OK".equals(state.status())) {
-                            sender.sendMessage("§c翻訳設定を取得できませんでした。ネットワーク同期を確認してください。");
+                            String status = failure != null ? "FETCH_ERROR"
+                                    : state == null ? "NO_RESPONSE" : state.status();
+                            preferenceFetchFailureMessages(clientLocale, status)
+                                    .forEach(sender::sendMessage);
                             return;
                         }
                         LanguageTag selected = LanguageTag.parse(state.preferences().translationLanguage()).orElse(null);
@@ -95,5 +99,16 @@ public final class LocaleCommand extends LunaChatSubCommand {
         return integration.translationAllowedLanguages().stream()
                 .map(LanguageTag::value)
                 .collect(java.util.stream.Collectors.joining(", "));
+    }
+
+    static List<String> preferenceFetchFailureMessages(String paperClientLocale, String status) {
+        String observedLocale = paperClientLocale == null || paperClientLocale.isBlank()
+                ? "不明" : paperClientLocale;
+        String fetchStatus = status != null && status.matches("[A-Z0-9_]{1,32}") ? status : "UNKNOWN";
+        return List.of(
+                "§cVelocityに保存された翻訳言語を取得できませんでした (status=" + fetchStatus
+                        + ")。ネットワーク同期を確認してください。",
+                "§7このPaperサーバーで観測したMinecraftクライアントlocale: §f" + observedLocale,
+                "§8これはPaper側の観測値であり、Velocityのeffective localeや保存済み設定を示すものではありません。");
     }
 }

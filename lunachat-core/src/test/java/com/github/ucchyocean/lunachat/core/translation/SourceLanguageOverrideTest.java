@@ -21,4 +21,11 @@ class SourceLanguageOverrideTest {
         assertTrue(SourceLanguageOverride.parse("!fr bonjour").isEmpty());
         assertTrue(SourceLanguageOverride.parse("hello world").isEmpty());
     }
+
+    @Test
+    void explicitMessageLanguageTakesPrecedenceOverSenderLocale() {
+        assertEquals("en", SourceLanguageOverride.preferExplicitSource("en", "ja"));
+        assertEquals("ja", SourceLanguageOverride.preferExplicitSource(" ", "ja"));
+        assertEquals("ja", SourceLanguageOverride.preferExplicitSource(null, "ja"));
+    }
 }

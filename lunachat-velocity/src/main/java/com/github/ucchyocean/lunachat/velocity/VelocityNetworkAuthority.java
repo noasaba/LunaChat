@@ -676,8 +676,10 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         if (frame.type() == FrameType.PLAYER_PREFERENCES_GET) {
             owner = playerPreferences.decodeRequest(frame.payload());
             value = playerPreferenceStore.get(owner);
-            status = isCatalogSynchronized(sourceNode) && playerIsOnSource(owner, sourceNode) ? "OK"
-                    : isCatalogSynchronized(sourceNode) ? "REJECTED" : "UNAVAILABLE";
+            // Preference reads are independent of the channel catalog. The
+            // authenticated session plus the live player-to-node check still
+            // prevents a backend from reading another node's player's data.
+            status = playerIsOnSource(owner, sourceNode) ? "OK" : "REJECTED";
         } else {
             PlayerPreferencesCodec.Mutation mutation = playerPreferences.decodeMutation(frame.payload());
             owner = mutation.owner();
