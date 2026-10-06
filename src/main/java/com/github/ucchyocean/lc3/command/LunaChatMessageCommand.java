@@ -119,6 +119,9 @@ public class LunaChatMessageCommand {
             com.github.ucchyocean.lc3.LunaChatBukkit paper = (com.github.ucchyocean.lc3.LunaChatBukkit)LunaChat.getPlugin();
             String sourceLanguage = prepared.sourceLanguageOr(
                     paper.getIntegrationService().playerLanguage(bukkit.getPlayer()));
+            sourceLanguage = com.github.ucchyocean.lc3.integration.SourceLanguageSelection.resolve(
+                    prepared.explicitSourceLanguage(), body, sourceLanguage,
+                    LunaChat.getConfig().getTranslationAllowedLanguages());
             paper.getIntegrationService().requestPrivate(bukkit.getPlayer().getUniqueId(),
                     inviter.getName(), invitedName, body, sourceLanguage).whenComplete((result, error) ->
                 org.bukkit.Bukkit.getScheduler().runTask(paper, () -> {

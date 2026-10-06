@@ -453,7 +453,7 @@ public class BukkitEventListener implements Listener {
                 }
 
                 BaseComponent[] comps;
-                String sourceLocale = chatSourceLocale(integration, event.getPlayer());
+                String sourceLocale = chatSourceLocale(integration, event.getPlayer(), translationBody);
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), format.toString(),
@@ -487,7 +487,7 @@ public class BukkitEventListener implements Listener {
                     event.setFormat(Utility.replaceColorCode(f));
                 }
 
-                String sourceLocale = chatSourceLocale(integration, event.getPlayer());
+                String sourceLocale = chatSourceLocale(integration, event.getPlayer(), translationBody);
                 boolean translated = integration != null
                         && integration.dispatchNormalTranslation(sourceLocale, translationBody,
                                 event.getRecipients(), event.getFormat(),
@@ -507,10 +507,12 @@ public class BukkitEventListener implements Listener {
     }
 
     private static String chatSourceLocale(
-            com.github.ucchyocean.lc3.integration.PaperIntegrationService integration, Player player) {
+            com.github.ucchyocean.lc3.integration.PaperIntegrationService integration, Player player,
+            String message) {
         String fallback = integration == null ? player.getLocale() : integration.playerLanguage(player);
         String explicit = integration == null ? null : integration.currentSourceLocale();
-        return SourceLanguageOverride.preferExplicitSource(explicit, fallback);
+        return com.github.ucchyocean.lc3.integration.SourceLanguageSelection.resolve(explicit, message, fallback,
+                LunaChat.getConfig().getTranslationAllowedLanguages());
     }
 
     /**

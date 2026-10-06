@@ -198,10 +198,22 @@ public class BukkitChannel extends Channel {
         // 送信する
         String finalContent = message;
         String sourceLocale = integration == null ? null : integration.currentSourceLocale();
+        String fallbackSourceLocale;
         if ((sourceLocale == null || sourceLocale.isBlank())
                 && player instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
-            sourceLocale = integration == null ? bukkit.getPlayer().getLocale()
+            fallbackSourceLocale = integration == null ? bukkit.getPlayer().getLocale()
                     : integration.playerLanguage(bukkit.getPlayer());
+        } else {
+            fallbackSourceLocale = sourceLocale;
+        }
+        boolean localPlayerMessage = player instanceof ChannelMemberBukkit bukkit
+                && bukkit.getPlayer() != null;
+        if (localPlayerMessage || (sourceLocale != null && !sourceLocale.isBlank())) {
+            sourceLocale = com.github.ucchyocean.lc3.integration.SourceLanguageSelection.resolve(sourceLocale,
+                    com.github.ucchyocean.lc3.util.Utility.stripColorCode(message), fallbackSourceLocale,
+                    LunaChat.getConfig().getTranslationAllowedLanguages());
+        } else {
+            sourceLocale = fallbackSourceLocale;
         }
         boolean sourceKnown = sourceLocale != null && !sourceLocale.isBlank();
         boolean detectSourceOnVelocity = integration != null && integration.isNetworkEdge();
