@@ -184,7 +184,19 @@ public final class TranslationService implements AutoCloseable {
             long timeoutNanos = config.timeout().toNanos();
             Flight flight = new Flight(System.nanoTime() + timeoutNanos);
             Flight existing = inFlight.putIfAbsent(key, flight);
-            if (existing != null) return forRequest(existing.result, request.text());
+            if (existing != null) {
+                Outcome completed = existing.result.getNow(null);
+                if (completed != null && !completed.translated()) {
+                    // A provider failure is not a cache entry. A caller can wake as soon as
+                    // result.complete() runs, before the worker's finally block removes this
+                    // flight; let that immediate retry start a fresh provider attempt. Keep
+                    // successful flights visible through completion callbacks so duplicate
+                    // requests still coalesce even when the message is too long to cache.
+                    inFlight.remove(key, existing);
+                    existing = inFlight.putIfAbsent(key, flight);
+                }
+                if (existing != null) return forRequest(existing.result, request.text());
+            }
 
             TranslationRequest normalizedRequest = new TranslationRequest(normalized, request.sourceLanguage(),
                     request.targetLanguage(), request.profile());

@@ -69,7 +69,8 @@ class PlayerDirectoryDeliveryTest {
             h.authority.removePlayerFromDirectory(UUID.randomUUID(), "Alice");
             assertEquals(1, h.sent.size());
 
-            h.send("a", FrameType.STATE, 3, h.statePayloads.get("a"));
+            h.send("a", FrameType.STATE, 3, NetworkProtocol.PRESENCE_RESYNC_STATE_MARKER,
+                    h.statePayloads.get("a"));
             Thread.sleep(1_100L);
             h.authority.tick();
 
@@ -95,7 +96,7 @@ class PlayerDirectoryDeliveryTest {
                     "overflow should request one full directory resync per backend");
 
             int beforeResyncAck = h.sent.size();
-            h.send("a", FrameType.STATE, 3, resync.payload());
+            h.send("a", FrameType.STATE, 3, resync.logicalMessageId(), resync.payload());
             List<PresenceCodec.Event> snapshots = new ArrayList<>();
             for (SecureFrame frame : h.sent.subList(beforeResyncAck, h.sent.size())) {
                 if (frame.type() != FrameType.PRESENCE) continue;

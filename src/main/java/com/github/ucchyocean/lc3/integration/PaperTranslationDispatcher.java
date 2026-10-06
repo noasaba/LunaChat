@@ -910,7 +910,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     private static LanguageTag languageFromLocale(String locale) {
         LanguageTag mapped = LanguageTag.fromMinecraftLocale(locale).orElse(null);
-        if (mapped != null && mapped.value().startsWith("zh-")) return mapped;
+        if (mapped != null) return mapped;
         return LanguageTag.parse(locale == null ? null : locale.replace('_', '-')).orElse(mapped);
     }
 

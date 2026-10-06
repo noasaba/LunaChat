@@ -21,8 +21,9 @@ public class OrderedMessagePublisherTest {
     @Test public void laterTranslationCannotOvertakeEarlierMessage() {
         List<OrderedMessagePublisher.OutboundMessage> delivered = new ArrayList<>();
         OrderedMessagePublisher publisher = new OrderedMessagePublisher(4, delivered::add, ignored -> fail(ignored));
-        AcceptedMessage first = message("first");
-        AcceptedMessage second = message("second");
+        var channel = ChannelId.random();
+        AcceptedMessage first = message("first", channel);
+        AcceptedMessage second = message("second", channel);
         var firstSlot = publisher.reserve(first, "en", true);
         var secondSlot = publisher.reserve(second, "en", true);
 
@@ -35,6 +36,24 @@ public class OrderedMessagePublisherTest {
         assertEquals(List.of("一番目", "二番目"), delivered.stream()
                 .map(item -> item.translations().get("ja")).toList());
         assertEquals(0, publisher.pendingCount());
+    }
+
+    @Test public void translationWaitInOneChannelDoesNotBlockAnotherChannel() {
+        List<OrderedMessagePublisher.OutboundMessage> delivered = new ArrayList<>();
+        OrderedMessagePublisher publisher = new OrderedMessagePublisher(4, delivered::add, ignored -> fail(ignored));
+        AcceptedMessage waiting = message("waiting", ChannelId.random());
+        AcceptedMessage independent = message("independent", ChannelId.random());
+        var waitingSlot = publisher.reserve(waiting, "en", true);
+        var independentSlot = publisher.reserve(independent, "en", true);
+
+        publisher.complete(independentSlot, Map.of("ja", "独立"));
+
+        assertEquals("a different channel may progress while this channel waits", List.of(independent),
+                delivered.stream().map(OrderedMessagePublisher.OutboundMessage::message).toList());
+        assertEquals(1, publisher.pendingCount());
+        publisher.fail(waitingSlot);
+        assertEquals(List.of(independent, waiting), delivered.stream()
+                .map(OrderedMessagePublisher.OutboundMessage::message).toList());
     }
 
     @Test public void oversizedTranslationIsDiscardedAndOriginalMessageStillPublishesOnce() {
@@ -121,7 +140,11 @@ public class OrderedMessagePublisherTest {
     }
 
     private static AcceptedMessage message(String content) {
-        return new AcceptedMessage(UUID.randomUUID(), ChannelId.random(), "global",
+        return message(content, ChannelId.random());
+    }
+
+    private static AcceptedMessage message(String content, ChannelId channelId) {
+        return new AcceptedMessage(UUID.randomUUID(), channelId, "global",
                 new MessageOrigin(OriginKind.MINECRAFT, "lunachat.minecraft", "paper-1"),
                 new MessageAuthor.System("test"), "paper-1", content,
                 CREATED, CREATED.plusSeconds(60));

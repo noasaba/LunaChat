@@ -183,3 +183,29 @@ MC_PORT=28577 \
 MC_E2E_ALLOW_EMPTY_LOOPBACK=1 \
 node integration-tests/network-tell-completion-e2e.js
 ```
+
+## Ten-account network delivery E2E
+
+`network-ten-player-e2e.js` logs in ten offline synthetic clients, puts five on
+each Paper backend through Velocity, checks that both network edges report
+`READY`, sends ten simultaneous messages, and requires every account to receive
+each message exactly once without being disconnected. It also sends one
+cross-backend `/tell ... !en ...` and verifies the control prefix is not shown.
+The server must be a disposable loopback-only two-Paper/one-Velocity network
+with a canonical global channel already created (`/lcv create global true`,
+then `/lcv setup global`). It refuses non-loopback hosts, an online player, or
+fewer than ten free slots. No translation provider or API key is used.
+
+The optional 26.2 compatibility shim reuses Prismarine's 26.1 packet schema
+while advertising protocol 776 if the installed `minecraft-data` package has
+not published native 26.2 definitions yet. It is suitable for this login/chat
+path smoke test, not a complete protocol-compatibility certification; remove
+the shim once the client library supports 26.2 natively.
+
+```sh
+NODE_PATH=/path/to/mctest/client/node_modules \
+MC_HOST=127.0.0.1 \
+MC_PORT=38665 \
+MC_E2E_ALLOW_EMPTY_LOOPBACK=1 \
+node integration-tests/network-ten-player-e2e.js
+```

@@ -128,11 +128,14 @@ public class PaperTranslationDispatcherTest {
         logger.addHandler(handler);
 
         AtomicInteger calls = new AtomicInteger();
+        TranslationService.Config withoutRateLimit = new TranslationService.Config(10_000, 128,
+                java.time.Duration.ofHours(24), java.time.Duration.ofSeconds(2),
+                4, 128, 4, 0, 5, java.time.Duration.ofSeconds(30));
         try (TranslationService service = new TranslationService(request -> {
             calls.incrementAndGet();
             return CompletableFuture.failedFuture(
                     new IllegalStateException("API_KEY_SENTINEL PRIVATE_CHAT_SENTINEL"));
-        }); PaperTranslationDispatcher dispatcher = new PaperTranslationDispatcher(null, service,
+        }, withoutRateLimit); PaperTranslationDispatcher dispatcher = new PaperTranslationDispatcher(null, service,
                 new TranslationProfile("gemini", "gemini-test-model", "test"),
                 TranslationPhraseBook.empty(), PlayerTranslationPreferences.inMemory(), logger)) {
             TranslationResult first = dispatcher.translate("PRIVATE_CHAT_SENTINEL", LanguageTag.of("en"),
