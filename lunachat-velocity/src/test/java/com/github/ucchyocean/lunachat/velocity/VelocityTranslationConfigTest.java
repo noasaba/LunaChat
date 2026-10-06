@@ -35,6 +35,7 @@ class VelocityTranslationConfigTest {
                 provider=gemini
                 model=gemini-3.5-flash-lite
                 allowed-languages=en,ja
+                timeout-ms=15000
                 providers.gemini.api-key=%s
                 cache.storage=sqlite
                 cache.sqlite.file=translation-cache.db
@@ -44,7 +45,20 @@ class VelocityTranslationConfigTest {
                 org.slf4j.LoggerFactory.getLogger(getClass()));
         try {
             assertTrue(runtime.status().contains("ready; provider=gemini"));
+            assertTrue(runtime.status().contains("timeoutMs=15000"));
             assertFalse(runtime.status().contains(secret));
+        } finally {
+            runtime.close();
+        }
+    }
+
+    @Test void timeoutIsCappedAtThirtySeconds() throws Exception {
+        Files.writeString(directory.resolve("translation.properties"), "enabled=false\ntimeout-ms=30001\n");
+
+        var runtime = VelocityTranslationRuntime.load(directory,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+        try {
+            assertTrue(runtime.status().startsWith("invalid config"));
         } finally {
             runtime.close();
         }

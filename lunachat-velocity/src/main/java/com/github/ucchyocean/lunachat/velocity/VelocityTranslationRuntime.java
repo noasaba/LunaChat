@@ -263,7 +263,7 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                 text(p, "cache.mysql.password-env", "LUNACHAT_TRANSLATION_DB_PASSWORD"),
                 text(p, "cache.mysql.table", "translation_cache"),
                 integer(p, "cache.mysql.pool-size", 4, 1, 64),
-                integer(p, "timeout-ms", 4000, 100, 5000),
+                integer(p, "timeout-ms", 4000, 100, 30000),
                 integer(p, "cache.maximum-text-length", 128, 1, 4096), cacheDays,
                 integer(p, "executor.threads", 2, 1, 32),
                 integer(p, "executor.queue-capacity", 128, 1, 10000),

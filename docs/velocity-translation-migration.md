@@ -74,6 +74,9 @@ cache.maximum-text-length=128
 maximum-message-length=512
 ```
 
+`timeout-ms` accepts `100..30000`. Increase it only when provider latency requires
+it: chat may wait up to this deadline before falling back to the original text.
+
 `cache.expire-after-days=-1` keeps successful short-text results indefinitely in
 the Velocity database. The memory result-cache limit remains zero; only bounded
 in-flight duplicate requests occupy temporary heap. This is persistent disk use,
