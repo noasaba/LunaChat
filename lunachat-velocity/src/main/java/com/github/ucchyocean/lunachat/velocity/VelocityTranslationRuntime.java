@@ -13,6 +13,7 @@ import com.github.ucchyocean.lunachat.integration.translation.provider.DeepLTran
 import com.github.ucchyocean.lunachat.integration.translation.provider.GeminiTranslationProvider;
 import com.github.ucchyocean.lunachat.integration.translation.provider.GoogleCloudTranslationProvider;
 import com.github.ucchyocean.lunachat.integration.translation.provider.OpenAiCompatibleTranslationProvider;
+import com.github.ucchyocean.lunachat.integration.translation.provider.TranslationProviderDiagnostics;
 
 import java.io.IOException;
 import java.net.URI;
@@ -28,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
@@ -46,6 +48,22 @@ final class VelocityTranslationRuntime implements AutoCloseable {
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<TranslationResult.Status, LongAdder> suppressedFallbackWarnings =
             new ConcurrentHashMap<>();
+    private final ProviderFailureCounts providerFailures;
+
+    private static final class ProviderFailureCounts {
+        private final ConcurrentHashMap<String, LongAdder> counts = new ConcurrentHashMap<>();
+
+        void record(Throwable failure) {
+            String code = TranslationProviderDiagnostics.safeFailureCode(failure);
+            counts.computeIfAbsent(code, ignored -> new LongAdder()).increment();
+        }
+
+        String summary() {
+            return counts.entrySet().stream().filter(entry -> entry.getValue().sum() > 0)
+                    .sorted(Map.Entry.comparingByKey())
+                    .map(entry -> entry.getKey() + ":" + entry.getValue().sum()).toList().toString();
+        }
+    }
 
     private record Config(boolean enabled, String provider, String model, String apiKey,
             String baseUrl, String compatibleApiKey, String outputTokenParameter,
@@ -57,10 +75,16 @@ final class VelocityTranslationRuntime implements AutoCloseable {
 
     private VelocityTranslationRuntime(Config config, TranslationProfile profile,
             TranslationService service, String status) {
+        this(config, profile, service, status, new ProviderFailureCounts());
+    }
+
+    private VelocityTranslationRuntime(Config config, TranslationProfile profile,
+            TranslationService service, String status, ProviderFailureCounts providerFailures) {
         this.config = config;
         this.profile = profile;
         this.service = service;
         this.status = status;
+        this.providerFailures = providerFailures;
     }
 
     static VelocityTranslationRuntime load(Path directory, Logger logger) {
@@ -124,12 +148,25 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                 default -> throw new IllegalArgumentException("unsupported provider");
             };
             TranslationProvider selectedProvider = provider;
-            provider = request -> selectedProvider.translate(request).thenApply(translated -> {
-                if (translated == null || translated.codePointCount(0, translated.length()) > 4096) {
-                    throw new IllegalStateException("translation provider returned text outside the wire limit");
+            ProviderFailureCounts failureCounts = new ProviderFailureCounts();
+            provider = request -> {
+                CompletionStage<String> response;
+                try {
+                    response = selectedProvider.translate(request);
+                    if (response == null) throw new IllegalStateException("provider returned null stage");
+                } catch (Throwable failure) {
+                    failureCounts.record(failure);
+                    return CompletableFuture.failedFuture(failure);
                 }
-                return translated;
-            });
+                return response.thenApply(translated -> {
+                    if (translated == null || translated.codePointCount(0, translated.length()) > 4096) {
+                        throw new IllegalStateException("translation provider returned text outside the wire limit");
+                    }
+                    return translated;
+                }).whenComplete((translated, failure) -> {
+                    if (failure != null) failureCounts.record(failure);
+                });
+            };
 
             cache = switch (config.storage()) {
                 case "sqlite" -> new SqliteTranslationCache(config.sqlitePath().toFile(), 0,
@@ -160,7 +197,8 @@ final class VelocityTranslationRuntime implements AutoCloseable {
                     + config.allowedLanguages().stream().map(LanguageTag::value).toList()
                     + ", requestsPerMinute=" + config.requestsPerMinute());
             return new VelocityTranslationRuntime(config, profile, service,
-                    "ready; provider=" + config.provider() + ", model=" + model + ", cache=" + config.storage());
+                    "ready; provider=" + config.provider() + ", model=" + model + ", cache=" + config.storage(),
+                    failureCounts);
         } catch (Exception failure) {
             if (cache != null) try { cache.close(); } catch (RuntimeException ignored) {}
             String reason = failure instanceof IllegalArgumentException ? failure.getMessage()
@@ -349,16 +387,23 @@ final class VelocityTranslationRuntime implements AutoCloseable {
         long suppressed = suppressedFallbackWarnings.computeIfAbsent(outcome, ignored -> new LongAdder())
                 .sumThenReset();
         logger.warn("LunaChat Velocity translation fallback: provider={}, model={}, status={}, "
-                        + "occurrencesSinceLastWarning={}. Original text was retained; check API key validity, "
+                        + "occurrencesSinceLastWarning={}, providerFailureCodes={}. Original text was retained; "
+                        + "check API key validity, "
                         + "model access, quota, network, and /lcv status. Message content and credentials "
                         + "are not logged.", config.provider(), profile == null ? "unknown" : profile.model(),
-                outcome, suppressed + 1L);
+                outcome, suppressed + 1L, providerFailures.summary());
     }
+    void recordProviderFailure(Throwable failure) { providerFailures.record(failure); }
     String status() {
-        if (service != null && !service.isCacheAvailable()) return "cache unavailable; provider calls blocked";
+        if (service != null && !service.isCacheAvailable()) {
+            return "cache unavailable; provider calls blocked, timeoutMs=" + config.timeoutMillis()
+                    + ", providerFailureCodes=" + providerFailures.summary();
+        }
         String languages = config.allowedLanguages().stream().map(LanguageTag::value).toList().toString();
         return status + ", allowedLanguages=" + languages + ", maximumMessageLength="
-                + config.maximumMessageLength() + ", requestsPerMinute=" + config.requestsPerMinute()
+                + config.maximumMessageLength() + ", timeoutMs=" + config.timeoutMillis()
+                + ", requestsPerMinute=" + config.requestsPerMinute()
+                + ", providerFailureCodes=" + providerFailures.summary()
                 + ", outcomes=" + observedOutcomes.entrySet().stream()
                         .filter(entry -> entry.getValue().sum() > 0)
                         .sorted(Map.Entry.comparingByKey())

@@ -18,4 +18,15 @@ class VelocityTranslationRuntimeTest {
         assertTrue(!status.contains("PRIVATE_SENTINEL"));
         runtime.close();
     }
+
+    @Test void statusShowsSanitizedProviderFailureCodeAndActiveTimeout() {
+        VelocityTranslationRuntime runtime = VelocityTranslationRuntime.disabled();
+        runtime.recordProviderFailure(new IllegalStateException("PRIVATE_PROVIDER_BODY"));
+
+        String status = runtime.status();
+        assertTrue(status.contains("timeoutMs=2000"));
+        assertTrue(status.contains("providerFailureCodes=[IllegalStateException:1]"));
+        assertTrue(!status.contains("PRIVATE_PROVIDER_BODY"));
+        runtime.close();
+    }
 }

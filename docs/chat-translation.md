@@ -243,8 +243,9 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   and ignore preferences are preserved. Paper and Velocity must both use wire
   17 for this operation.
 - Administrators can inspect translation readiness with `/lcv status`
-  on Velocity. It reports the selected provider/model, cache status, and counts
-  by recent translation outcome without printing credentials or message text.
+  on Velocity. It reports the selected provider/model, cache status, active
+  timeout, sanitized provider failure codes, and counts by translation outcome
+  without printing credentials, response bodies, or message text.
   `/lc admin translate status` on a networked Paper server directs operators to
   Velocity. In standalone mode it reports that Paper's local provider config
   and environment credential are present; that does not validate the remote
