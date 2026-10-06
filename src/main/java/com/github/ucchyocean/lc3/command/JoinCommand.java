@@ -306,7 +306,8 @@ public class JoinCommand extends LunaChatSubCommand {
     }
 
     private static void chatWithSourceOverride(String message, java.util.function.Consumer<String> chat) {
-        SourceLanguageOverride.ParsedMessage parsed = SourceLanguageOverride.parse(message).orElse(null);
+        SourceLanguageOverride.ParsedMessage parsed = SourceLanguageOverride.parse(message,
+                LunaChat.getConfig().getTranslationAllowedLanguages()).orElse(null);
         if (parsed == null) {
             chat.accept(message);
             return;

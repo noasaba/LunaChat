@@ -80,8 +80,13 @@ model default, bounds generated output based on input length, and rejects
 truncated or non-normal completions. Gemini requests plain-text output and
 defensively extracts the `translated_text` value if a model still returns that
 JSON wrapper; the changed prompt has its own cache version so old wrapped
-results are not reused. Standalone Paper mode reads credentials from the
-configured environment variable. Velocity network mode reads the selected
+results are not reused. OpenAI-compatible responses with a structured
+`message.refusal` field are treated as provider failures and are not cached.
+Providers that return a refusal as ordinary prose, an echo, or a fluent but
+incorrect translation cannot be reliably recognized in general; matching the
+same result twice is cache confirmation, not a quality guarantee. Standalone
+Paper mode reads credentials from the configured environment variable.
+Velocity network mode reads the selected
 provider key directly from `translation.properties` (legacy `key-env` values
 still work when `api-key` is blank). Protect the Velocity config file and do
 not commit/share it. Keys are never written to logs.
@@ -171,11 +176,23 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   mode uses the Paper-local cache and limiter. Failures and rate limits leave
   the original intact. The feature is opt-in by
   default to avoid unexpected provider charges.
-- A player may override the source language for one chat line with a supported
-  locale prefix, for example `!en hello`. The prefix is removed before delivery
-  and before translation, so the message is treated as English even when the
-  player's Minecraft locale is Japanese. `!en` is recognized before the legacy
-  `!` global-chat marker.
+- A player may override the source language for one message with a valid
+  BCP-47 tag permitted by the Paper `translation.allowed-languages` list, for
+  example `!en hello` or `!pt-BR bom dia`. This applies to normal chat, the
+  message body of `/tell` and `/reply`, and the message body supplied to `/lc join`.
+  The prefix is consumed only when it is the first token, is followed by
+  whitespace and a non-empty body, and its language is allowed; otherwise the
+  override parser leaves the message unchanged. This keeps unconfigured
+  prefixes such as `!tp ...` from being mistaken for translation directives,
+  and text after a recognized prefix is not parsed again. Other existing chat
+  handling, such as a configured `!` global-chat marker, still applies to
+  unrecognized input. In network mode Velocity validates the source language
+  again against its own `allowed-languages`; therefore keep the Paper and
+  Velocity allow-lists aligned. A tag allowed by Velocity but not Paper is not
+  consumed as a prefix. A recognized prefix is removed before delivery and
+  translation, so `!en hello` is treated as English even when the player's
+  Minecraft locale is Japanese. `!en` is recognized before the legacy `!`
+  global-chat marker.
 - Supported Minecraft locale mappings include `ja_jp`, `en_us`/`en_gb`,
   `ko_kr`, `zh_cn`/`zh_sg`, and `zh_tw`/`zh_hk`. Unsupported locales show the
   original. Same-language recipients do not invoke a provider.

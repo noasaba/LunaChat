@@ -564,8 +564,14 @@ public final class PaperIntegrationService {
 
     public boolean dispatchTranslation(String locale, String body, List<ChannelMember> recipients,
             com.github.ucchyocean.lc3.util.ClickableFormat format, UUID senderId) {
+        return dispatchTranslation(locale, body, recipients, format, senderId, null);
+    }
+
+    public boolean dispatchTranslation(String locale, String body, List<ChannelMember> recipients,
+            com.github.ucchyocean.lc3.util.ClickableFormat format, UUID senderId, Channel channel) {
         if (translation == null || Boolean.TRUE.equals(SUPPRESS_TRANSLATION.get())) return false;
-        return translation.dispatch(locale, body, recipients, format == null ? null : format.toString(), senderId);
+        return translation.dispatch(locale, body, recipients, format == null ? null : format.toString(),
+                senderId, channel);
     }
 
     public boolean dispatchNormalTranslation(String locale, String body, java.util.Collection<Player> recipients,

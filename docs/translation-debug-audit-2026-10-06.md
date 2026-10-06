@@ -2,12 +2,12 @@
 
 ## 対象と証拠の範囲
 
-- 対象: `c/velocity-translation-migration`、監査基準コミット `30b6322`、LunaChat `4.0.37-SNAPSHOT`、wire `17`。
+- 初回監査基準: `c/velocity-translation-migration` / `30b6322` / LunaChat `4.0.37-SNAPSHOT`。継続修正の基点は `f321bfb`、現在のwireは `18`。
 - 初回はPaper / Velocity / core / API の実装と既存テストを分担して静的監査し、課題を整理した。その後、この文書を元にコード修正を実施中。個別の反映状況は優先順位表と各項目に記載。
 - 前回の検証記録: Maven テスト312件、失敗0、エラー0、skip1、package成功。本監査で実機の翻訳成功を再確認したわけではない。
 - Gemini実サービス、LunaBridgeを含む実機往復、MySQL/MariaDB障害試験は未検証。画像の過去の `API_KEY_INVALID` は当時の診断であり、現在のキーの状態を断定しない。
 - **コード確認**は分岐・構造を確認した意味。**実機未再現**は、その発生頻度や現在の本番症状との一致を確定していない意味。
-- この修正セットではpresence再同期ACKの意味を追加したためwireを18へ上げる。Velocityと全Paperを同時更新すること（wire 17とは別channelになり、混在接続はできない）。
+- presence再同期ACKの意味を追加したためwireは18。Velocityと全Paperを同時更新すること（wire 17とは別channelになり、混在接続はできない）。
 - 旧監査の完了項目は [production-audit-tasks-2026-10-05.md](production-audit-tasks-2026-10-05.md) を参照。旧文書のwire・構成と現構成を混同しない。
 - 以下の「修正済み」はコード変更を反映した状態。今回、ビルド・テスト・実機検証は実施していないため、リリース可能の判定ではない。
 
@@ -19,19 +19,19 @@ P1は配信・設定取得・費用制御に影響するため先行調査、P2�
 | --- | --- | --- | --- | --- |
 | TR-01 | P1 | 同期前の設定GETがPaperで送信されない | コード確認 | 修正済み、未検証 |
 | TR-02 | P1 | PaperとVelocityの未指定locale判定が分裂 | 分岐確認 | 修正済み、未検証 |
-| TR-03 | P1 | 外部翻訳待機が通常のサーバー間配信も阻害 | 待機構造確認 | 別channelへの詰まりを緩和、同channelは未解決 |
-| TR-04 | P1 | 非同期表示時のignore等の再評価不足 | 再確認範囲確認 | ignoreは修正、channel退室等は未解決 |
+| TR-03 | P1 | 外部翻訳待機が通常のサーバー間配信も阻害 | 待機構造とBridge beta.36を確認 | 別channelへの詰まりを緩和、同channelはBridge更新APIが必要 |
+| TR-04 | P1 | 非同期表示時のignore等の再評価不足 | 配送時の再確認を実装 | 修正済み、未検証 |
 | TR-05 | P1 | DB一時障害後の短文翻訳停止・遅いDB | 障害分岐確認 | 回復probe追加、未検証 |
 | TR-06 | P2 | 原文になる理由をCLOSEDに集約、Paper側skip不可視 | 診断不足をコード確認 | 主なskip理由の集計を追加、未検証 |
-| TR-07 | P2 | `!言語`の対応範囲と許可言語設定の不一致 | パーサー契約確認 | 未対応 |
+| TR-07 | P2 | `!言語`の対応範囲と許可言語設定の不一致 | allow-list対応パーサー実装 | 修正済み、Paper/Velocity設定整合と未検証に注意 |
 | TR-08 | P2 | Discord自動判定の適用範囲が狭い | 意図的な保守的判定 | 外部経路修正、検出の制約は残る |
 | TR-09 | P2 | reload中の既存要求・メトリクス・制限の扱い | 世代切替の回帰試験が必要 | drainingとRPM継承を追加、未検証 |
-| TR-10 | P1 | 修正済み経路の実配送E2E不足 | テスト範囲の不足を確認 | 未対応 |
+| TR-10 | P1 | 修正済み経路の実配送E2E不足 | テスト範囲の不足を確認 | 実配送/E2Eのリリースゲートとして残存 |
 | TR-11 | P1 | 同一STATEのheartbeatでもPaper readiness低下 | コード確認 | 修正済み、未検証 |
 | TR-12 | P2 | join内インライン発言が言語prefix未解析 | コード確認 | 修正済み、未検証 |
 | TR-13 | P2 | 有限TTLでも未再参照DB行が残り続ける | 保存構造確認 | bounded purge追加、未検証 |
-| TR-14 | P2 | 非空だが不適切な訳文を成功扱いする余地 | 品質リスク | 未対応、誤検出を避ける設計が必要 |
-| TR-15 | P2 | Paper ACKと非同期表示完了の間の消失窓 | 配信契約の確認が必要 | 未対応 |
+| TR-14 | P2 | 非空だが不適切な訳文を成功扱いする余地 | provider拒否応答の構造検査を強化 | 一部修正、意味品質は検出保証なし |
+| TR-15 | P2 | Paper ACKと非同期表示完了の間の消失窓 | ACK契約をコード経路から再確認 | client表示保証ではないと明文化。永続配信保証は未対応 |
 | TR-16 | P1 | source未指定の外部投稿が自動判定RPCに届かない | 入口条件の欠陥をコード確認 | 修正済み、未検証 |
 
 ## TR-01: 同期前のlocale / 翻訳設定GETがPaperで止まる
@@ -55,14 +55,14 @@ Paperの接続クライアントlocaleを対象言語選択に使い、Velocity�
 待機上限は **メッセージ残存有効期限と35秒の小さい方**。`OrderedMessagePublisher` をchannel別の順序queueに変更し、遅いDiscord向け翻訳が別channelの配信を止めないようにした。同じglobal channel上の投稿は依然として待つため、主なチャットで全員が影響する可能性は残る。満杯時の原文即時配信は待機中の投稿を追い越し得る。
 
 - [x] 別channelの順序queueを分離した。
-- [ ] 同一channel内で外部翻訳待ちと通常のPaper間配信を分離するには、翻訳variantの後送信とBridge通知契約が必要。
+- [ ] 同一channel内で外部翻訳待ちと通常のPaper間配信を分離するには、翻訳variantの後送信とBridge通知契約が必要。LunaBridge担当へ確認した結果、現行beta.36は同じmessageIdの再通知を重複として落とし、送信済みDiscord message IDも保持していないため、遅れて届いた訳文を既存投稿へ反映できない。安全な実装にはLunaChat APIのvariant-update observerと、Bridge側のbounded・期限付きDiscord message mapping/edit処理が必要。初回投稿が失敗・期限切れ・Bridge再起動済みなら再投稿せず更新を破棄する契約が妥当。
 - [ ] provider設定timeoutに応じた待機と、原文配送の遅延予算を定義する。
 - [ ] Aの翻訳を10.7秒 / 30秒遅延させ、B同言語、C別チャンネル、キュー飽和時の遅延・順序・期限切れを測る。
 
 ## TR-04: 待機中のignore・受信権限変更
 
 - [x] Dispatcherの最終表示直前に投稿者へのignore / admin-ignoreを再確認する。通常chatとchannel chatの投稿者UUIDを渡す。
-- [ ] channel退室やvisibilityの再評価は未対応。適用時点と再検査可能な文脈を別途設計する。
+- [x] channel chatは配送直前に対象channelの存在、channel hide、投稿者をhideした受信者を再確認する。broadcast以外（personal channelを含む）では現在のメンバー資格または発言時点から保持しているlisten-all資格のどちらかが続いていれば配送する。通常配送・翻訳fallback・queue飽和時も同じguardを通す。`channel.isVisible()`は一覧表示設定であり発言配送権限ではないため判定に含めない。
 - [ ] 遅延provider中にignore・強制ignore・退室を行い、原文と訳文の両方が抑止されるか確認する。
 
 ## TR-05: DB障害・遅延が翻訳に与える影響
@@ -85,10 +85,10 @@ Paper dispatcherはローカルの `SAME_LANGUAGE` / `TRANSLATION_DISABLED` / `T
 
 ## TR-07: `!言語`パーサーの範囲
 
-証拠: [SourceLanguageOverride](../lunachat-core/src/main/java/com/github/ucchyocean/lunachat/core/translation/SourceLanguageOverride.java) は `LanguageTag.fromMinecraftLocale` を使う。[LanguageTag](../lunachat-core/src/main/java/com/github/ucchyocean/lunachat/core/translation/LanguageTag.java) の対応はja/en/koと一部zh表記中心。例えば許可言語にfrを入れても `!fr bonjour` は現在literalとして残る。既存テストもその挙動を固定している。
+監査基準時の証拠: [SourceLanguageOverride](../lunachat-core/src/main/java/com/github/ucchyocean/lunachat/core/translation/SourceLanguageOverride.java) は `LanguageTag.fromMinecraftLocale` を使い、ja/en/koと一部zh表記に限定されていた。許可言語にfrを入れても `!fr bonjour` がliteralとして残る状態だった。以下の変更で設定allow-listに沿うBCP-47解析へ置き換えた。
 
-- [ ] localeコマンド・許可言語・一時指定prefixの対応範囲を揃えるか、未対応を明示する。通常コマンドの `!tp` 等を壊さないallowlist連携が必要。
-- [ ] BCP47を許可設定と照合して解釈する場合、通常の `!コマンド` を誤って消さない。
+- [x] 通常チャット・tell/reply/joinでPaperの許可言語リストと照合し、valid BCP-47 prefixのみを消費する。separatorと非空本文が必要で、本文を再解析しないため `!tp` 等の未許可コマンドは変更しない。基本言語の許可 (`en`) は地域variantを許可するが、script/regionを明記した許可項目は厳密照合し、`zh-TW` / `zh-CN`等の既知localeはHant/Hansへ正規化する。Paper/Velocityは候補解決でも完全一致を優先し、許可リストの順序で`en-US`が`en`へ縮約される不安定さを避ける。
+- [x] network modeではVelocityでもsource言語を再検証する。したがってPaperとVelocityの`allowed-languages`を同じ値に保つ必要がある。Paperにだけ未許可の言語をVelocityで許可しても、Paper側ではprefixが消費されない。
 - [ ] チャット / クリック形式 / tell / reply / 複数Paperでprefix除去とsource伝播を試験する。
 
 ## TR-08: Discord自動言語判定は万能ではない
@@ -139,8 +139,9 @@ reloadで旧runtimeを直ちにcloseしていた処理を、受付停止後に�
 
 ## TR-14: provider成功と翻訳品質は同義ではない
 
-非空・長さ・保護marker等の構造検査はあるが、source echo、拒否文、誤言語などを全面的に検出する仕組みではない。`TranslationService` 272–282付近は非空normalized resultを成功保存するため、不適切な結果も2回一致すればcache対象となる余地がある。2回一致は品質の保証ではない。
+非空・長さ・保護marker等の構造検査に加え、OpenAI互換応答の明示`message.refusal`フィールドをprovider errorとして拒否する。Geminiは`finishReason != STOP`を拒否する。source echo、本文中に自然文として出る拒否、誤言語などは全面検出できない。`TranslationService`は非空normalized resultを成功保存するため、不適切な結果も2回一致すればcache対象となる余地がある。2回一致は品質の保証ではない。
 
+- [x] OpenAI互換APIの構造化拒否フィールドを拒否し、TranslationServiceの成功cacheへ進めない。
 - [ ] 各providerの既知の拒否 / malformed応答をfixtureで検査し、明確な非翻訳を成功保存しない。
 - [ ] 固有名詞・借用語・翻訳不要な短語の原文一致は正常な場合があるため、一律のecho拒否はしない。
 - [ ] cache候補と確定値の診断・管理者削除方法、誤訳訂正時のphrasebook優先を確認する。
@@ -149,9 +150,9 @@ reloadで旧runtimeを直ちにcloseしていた処理を、受付停止後に�
 
 証拠: `PaperNetworkEdge` 771–791付近の受理処理から `BukkitChannel` / Dispatcherへ渡す翻訳表示は非同期。PaperのACKはclient表示完了を待つ保証ではない。ACK後に停止・切断・queue abandonが起こると、Velocity側のoutboxには残らず表示に届かない窓がある。`clientDeliveryConfirmed=false` と整合し、直ちにACK設計のバグとは断定しない。
 
-- [ ] 「Paper受理」と「表示完了」の保証範囲を利用者向けに明文化する。
+- [x] ACKはPaperの受付・同期的な処理引き渡しであり、翻訳済み本文の全recipientへの送信完了やクライアント描画確認ではない。`ACCEPTED` / `clientDeliveryConfirmed=false`を配信完了と解釈しない。
 - [ ] 翻訳をpendingにしてACK直後に停止 / 切断し、原文を含む許容される配信意味論を試験する。
-- [ ] 保証を強めるならACK遅延だけでなく、再試行の重複排除・有界待機・停止時原文flushをまとめて設計する。
+- [ ] 保証を強めるならACK遅延だけでなく、再試行の重複排除・有界待機・停止時原文flushをまとめて設計する。Paper ACKを単純に遅らせるだけでは、部分送信後の再試行で重複し得るため採用しない。
 
 ## TR-16: Discordのsource未指定投稿を入口でスキップ
 

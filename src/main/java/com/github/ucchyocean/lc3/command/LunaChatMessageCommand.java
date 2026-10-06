@@ -6,6 +6,7 @@
 package com.github.ucchyocean.lc3.command;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.logging.Level;
 
@@ -21,6 +22,7 @@ import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMemberOther;
 import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.SourceLanguageOverride;
 
 import net.md_5.bungee.api.chat.BaseComponent;
@@ -38,8 +40,14 @@ public class LunaChatMessageCommand {
     }
 
     PreparedPrivateMessage preparePrivateMessage(String message) {
+        return preparePrivateMessage(message, List.of(
+                LanguageTag.of("en"), LanguageTag.of("ja"), LanguageTag.of("ko"),
+                LanguageTag.of("zh-Hans"), LanguageTag.of("zh-Hant")));
+    }
+
+    PreparedPrivateMessage preparePrivateMessage(String message, Collection<LanguageTag> allowedLanguages) {
         String body = message == null ? "" : message.trim();
-        return SourceLanguageOverride.parse(body)
+        return SourceLanguageOverride.parse(body, allowedLanguages)
                 .map(parsed -> new PreparedPrivateMessage(parsed.text(), parsed.sourceLanguage().value()))
                 .orElseGet(() -> new PreparedPrivateMessage(body, ""));
     }
@@ -102,7 +110,8 @@ public class LunaChatMessageCommand {
     }
 
     private void sendTellMessageInternal(ChannelMember inviter, String invitedName, String message) {
-        PreparedPrivateMessage prepared = preparePrivateMessage(message);
+        PreparedPrivateMessage prepared = preparePrivateMessage(message,
+                LunaChat.getConfig().getTranslationAllowedLanguages());
         String body = prepared.body();
 
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole()) && inviter instanceof ChannelMemberBukkit bukkit

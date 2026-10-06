@@ -141,14 +141,20 @@ public final class OpenAiCompatibleTranslationProvider extends AbstractHttpTrans
                 if (choice.has("finish_reason") && !"stop".equals(choice.get("finish_reason").getAsString())) {
                     throw new IllegalStateException("Translation provider did not finish normally");
                 }
-                String content = choice.getAsJsonObject("message").get("content").getAsString();
+                JsonObject message = choice.getAsJsonObject("message");
+                if (message.has("refusal") && !message.get("refusal").isJsonNull()
+                        && !message.get("refusal").getAsString().isBlank()) {
+                    throw new TranslationRefusalException();
+                }
+                String content = message.get("content").getAsString();
                 if (content.isBlank()) {
                     throw new IllegalStateException("Translation provider returned empty text");
                 }
                 return protectedText.restore(content.strip());
             } catch (RuntimeException malformed) {
                 if (malformed instanceof IllegalStateException state
-                        && ("Translation provider changed a protected token".equals(state.getMessage())
+                        && (state instanceof TranslationRefusalException
+                                || "Translation provider changed a protected token".equals(state.getMessage())
                                 || "Translation provider did not finish normally".equals(state.getMessage()))) {
                     throw state;
                 }
@@ -182,5 +188,11 @@ public final class OpenAiCompatibleTranslationProvider extends AbstractHttpTrans
     private static String requireNonBlank(String value, String name) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " must not be blank");
         return value.strip();
+    }
+
+    private static final class TranslationRefusalException extends IllegalStateException {
+        private TranslationRefusalException() {
+            super("Translation provider refused the request");
+        }
     }
 }

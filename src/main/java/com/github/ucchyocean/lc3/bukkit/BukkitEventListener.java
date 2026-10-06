@@ -189,7 +189,7 @@ public class BukkitEventListener implements Listener {
         boolean legacyBungeePassThrough = shouldUseLegacyBungeePassThrough(config.isBungeePassThroughMode(),
                 integration != null && integration.isNetworkEdge());
         if (!legacyBungeePassThrough) {
-            var parsed = SourceLanguageOverride.parse(event.getMessage());
+            var parsed = SourceLanguageOverride.parse(event.getMessage(), config.getTranslationAllowedLanguages());
             if (parsed.isPresent()) {
                 SourceLanguageOverride.ParsedMessage override = parsed.orElseThrow();
                 event.setMessage(override.text());

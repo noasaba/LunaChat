@@ -1,8 +1,11 @@
 package com.github.ucchyocean.lc3.integration;
 
 import com.github.ucchyocean.lc3.LunaChatConfig;
+import com.github.ucchyocean.lc3.LunaChat;
 import com.github.ucchyocean.lc3.LunaChatBukkit;
+import com.github.ucchyocean.lc3.channel.Channel;
 import com.github.ucchyocean.lc3.member.ChannelMember;
+import com.github.ucchyocean.lc3.member.ChannelMemberPlayer;
 import com.github.ucchyocean.lc3.util.ChatColor;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
@@ -132,6 +135,10 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             if (shouldSchedule) scheduleBatch(recipient, queue);
         }
     }
+
+    /** Channel eligibility captured after the normal recipient/event selection. */
+    private record ChannelDeliveryGuard(com.github.ucchyocean.lunachat.api.ChannelId channelId,
+            boolean membershipBased, boolean memberAtRequest, boolean listenPermissionAtRequest) {}
 
     PaperTranslationDispatcher(LunaChatConfig config, TranslationService service, TranslationProfile profile,
             TranslationPhraseBook phraseBook) {
@@ -599,6 +606,11 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format,
             java.util.UUID senderId) {
+        return dispatch(sourceLocale, body, recipients, format, senderId, null);
+    }
+
+    boolean dispatch(String sourceLocale, String body, List<ChannelMember> recipients, String format,
+            java.util.UUID senderId, Channel channel) {
         if (service == null && phraseBook.isEmpty() && remoteTranslator == null) return false;
         LanguageTag source = remoteTranslator == null ? configuredSourceLanguage(sourceLocale)
                 : sourceLanguage(sourceLocale);
@@ -611,41 +623,49 @@ final class PaperTranslationDispatcher implements AutoCloseable {
             if (!(member instanceof com.github.ucchyocean.lc3.member.ChannelMemberBukkit bukkit)
                     || bukkit.getPlayer() == null) continue;
             Player recipient = bukkit.getPlayer();
+            ChannelDeliveryGuard channelGuard = channel == null ? null
+                    : channelDeliveryGuard(channel, recipient);
             DeliverySlot slot = reserve(recipient);
             if (slot == null) {
                 recordOutcome("DELIVERY_QUEUE_SATURATED");
-                sendIfConnected(recipient, senderId, () -> send(recipient, body, format));
+                sendIfChannelEligible(recipient, senderId, channelGuard,
+                        () -> send(recipient, body, format));
                 continue;
             }
             if (!preferences.isTranslationEnabled(recipient.getUniqueId())) {
                 recordOutcome("TRANSLATION_DISABLED");
-                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
+                slot.complete(() -> sendIfChannelEligible(recipient, senderId, channelGuard,
+                        () -> send(recipient, body, format)));
                 continue;
             }
             LanguageTag target = targetLanguage(recipient.getUniqueId(), recipient.getLocale());
             if (source == null && remoteTranslator == null) {
                 recordOutcome("SOURCE_LANGUAGE_UNKNOWN");
-                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
+                slot.complete(() -> sendIfChannelEligible(recipient, senderId, channelGuard,
+                        () -> send(recipient, body, format)));
                 continue;
             }
             if (target == null) {
                 recordOutcome("TARGET_LANGUAGE_UNAVAILABLE");
-                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
+                slot.complete(() -> sendIfChannelEligible(recipient, senderId, channelGuard,
+                        () -> send(recipient, body, format)));
                 continue;
             }
             if (source != null && sameLanguage(source, target)) {
                 recordOutcome("SAME_LANGUAGE");
-                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
+                slot.complete(() -> sendIfChannelEligible(recipient, senderId, channelGuard,
+                        () -> send(recipient, body, format)));
                 continue;
             }
             try {
                 translate(body, source, target, recipient.getUniqueId(), "", sourceLocale).whenComplete((translation, failure) -> {
                     String translated = failure == null ? translatedDisplay(translation, body) : body;
-                    slot.complete(() -> sendIfConnected(recipient, senderId,
+                    slot.complete(() -> sendIfChannelEligible(recipient, senderId, channelGuard,
                             () -> send(recipient, translated, format)));
                 });
             } catch (RuntimeException failed) {
-                slot.complete(() -> sendIfConnected(recipient, senderId, () -> send(recipient, body, format)));
+                slot.complete(() -> sendIfChannelEligible(recipient, senderId, channelGuard,
+                        () -> send(recipient, body, format)));
             }
         }
         return true;
@@ -864,26 +884,34 @@ final class PaperTranslationDispatcher implements AutoCloseable {
 
     private LanguageTag allowedLanguage(LanguageTag language) {
         if (language == null) return null;
-        return allowedLanguages().stream()
-                .filter(allowed -> sameLanguage(language, allowed))
-                .findFirst().orElse(null);
+        return matchAllowedLanguage(language, allowedLanguages());
     }
 
     static LanguageTag selectedLanguage(java.util.Optional<LanguageTag> preference, String clientLocale) {
-        return preference.orElseGet(() -> LanguageTag.fromMinecraftLocale(clientLocale)
-                .or(() -> LanguageTag.parse(clientLocale == null ? null : clientLocale.replace('_', '-')))
-                .orElse(null));
+        return preference.orElseGet(() -> languageFromLocale(clientLocale));
     }
 
     static LanguageTag selectedLanguage(java.util.Optional<LanguageTag> preference, String clientLocale,
             List<LanguageTag> allowedLanguages) {
         LanguageTag selected = selectedLanguage(preference, clientLocale);
         if (selected == null) return null;
-        return allowedLanguages.stream().filter(allowed -> sameLanguage(selected, allowed)).findFirst().orElse(null);
+        return matchAllowedLanguage(selected, allowedLanguages);
+    }
+
+    private static LanguageTag matchAllowedLanguage(LanguageTag selected, List<LanguageTag> allowedLanguages) {
+        return allowedLanguages.stream().filter(selected::equals).findFirst()
+                .orElseGet(() -> allowedLanguages.stream()
+                        .filter(allowed -> sameLanguage(selected, allowed)).findFirst().orElse(null));
     }
 
     static LanguageTag sourceLanguage(String locale) {
-        return LanguageTag.fromMinecraftLocale(locale).or(() -> LanguageTag.parse(locale)).orElse(null);
+        return languageFromLocale(locale);
+    }
+
+    private static LanguageTag languageFromLocale(String locale) {
+        LanguageTag mapped = LanguageTag.fromMinecraftLocale(locale).orElse(null);
+        if (mapped != null && mapped.value().startsWith("zh-")) return mapped;
+        return LanguageTag.parse(locale == null ? null : locale.replace('_', '-')).orElse(mapped);
     }
 
     static boolean sameLanguage(LanguageTag first, LanguageTag second) {
@@ -951,6 +979,55 @@ final class PaperTranslationDispatcher implements AutoCloseable {
         if (senderId != null && (integration == null
                 || integration.isPlayerIgnoring(recipient.getUniqueId(), senderId))) return;
         action.run();
+    }
+
+    private static ChannelDeliveryGuard channelDeliveryGuard(Channel channel, Player recipient) {
+        ChannelMember channelRecipient = ChannelMember.getChannelMember(recipient);
+        boolean memberAtRequest = channelRecipient != null && channel.getMembers().contains(channelRecipient);
+        boolean membershipBased = !channel.isBroadcastChannel();
+        LunaChatConfig currentConfig = LunaChat.getConfig();
+        boolean listenPermissionAtRequest = currentConfig != null && currentConfig.isOpListenAllChannel()
+                && recipient.hasPermission("lunachat-admin.listen-all-channels");
+        return new ChannelDeliveryGuard(channel.getChannelId(), membershipBased, memberAtRequest,
+                listenPermissionAtRequest);
+    }
+
+    /** Revalidates mutable Paper-side channel policy immediately before delivery. */
+    private static void sendIfChannelEligible(Player recipient, java.util.UUID senderId,
+            ChannelDeliveryGuard guard, Runnable action) {
+        if (guard != null && !channelRecipientStillEligible(recipient, senderId, guard)) return;
+        sendIfConnected(recipient, senderId, action);
+    }
+
+    private static boolean channelRecipientStillEligible(Player recipient, java.util.UUID senderId,
+            ChannelDeliveryGuard guard) {
+        if (Bukkit.getPlayer(recipient.getUniqueId()) != recipient || !recipient.isOnline()) return false;
+        PaperIntegrationService integration = PaperIntegrationService.current();
+        if (integration == null) return false;
+        Channel channel = integration.channelManager().getChannels().stream()
+                .filter(candidate -> candidate.getChannelId().equals(guard.channelId()))
+                .findFirst().orElse(null);
+        if (channel == null) return false;
+
+        ChannelMember channelRecipient = ChannelMember.getChannelMember(recipient);
+        if (channelRecipient == null || channel.getHided().contains(channelRecipient)) return false;
+        if (guard.membershipBased() && (guard.memberAtRequest() || guard.listenPermissionAtRequest())) {
+            boolean currentlyMember = channel.getMembers().contains(channelRecipient);
+            boolean currentlyListenAll = false;
+            if (guard.listenPermissionAtRequest()) {
+                LunaChatConfig currentConfig = LunaChat.getConfig();
+                currentlyListenAll = currentConfig != null && currentConfig.isOpListenAllChannel()
+                        && recipient.hasPermission("lunachat-admin.listen-all-channels");
+            }
+            if (!currentlyMember && !currentlyListenAll) return false;
+        }
+
+        if (senderId != null) {
+            ChannelMember sender = new ChannelMemberPlayer(senderId);
+            com.github.ucchyocean.lc3.LunaChatAPI api = LunaChat.getAPI();
+            if (api == null || api.getHidelist(sender).contains(channelRecipient)) return false;
+        }
+        return true;
     }
 
     private static void scheduleBatch(Player recipient, DeliveryQueue queue) {

@@ -206,7 +206,7 @@ public class BukkitChannel extends Channel {
         boolean sourceKnown = sourceLocale != null && !sourceLocale.isBlank();
         boolean detectSourceOnVelocity = integration != null && integration.isNetworkEdge();
         if (integration != null && (sourceKnown || detectSourceOnVelocity)
-                && integration.dispatchTranslation(sourceLocale, message, recipients, format, messageAuthorId)) {
+                && integration.dispatchTranslation(sourceLocale, message, recipients, format, messageAuthorId, this)) {
             if (format != null) message = format.toLegacyText();
             else message = finalContent;
         } else if (format != null) {

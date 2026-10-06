@@ -350,8 +350,10 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     int maximumMessageLength() { return config.maximumMessageLength(); }
     LanguageTag resolveAllowedLanguage(LanguageTag language) {
         if (language == null) return null;
-        return config.allowedLanguages().stream().filter(allowed -> sameLanguage(allowed, language))
-                .findFirst().orElse(null);
+        List<LanguageTag> allowedLanguages = config.allowedLanguages();
+        return allowedLanguages.stream().filter(language::equals).findFirst()
+                .orElseGet(() -> allowedLanguages.stream()
+                        .filter(allowed -> sameLanguage(allowed, language)).findFirst().orElse(null));
     }
     TranslationResult.Status unavailableStatus() {
         return status.startsWith("unavailable") ? TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE
