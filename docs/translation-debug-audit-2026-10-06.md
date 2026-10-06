@@ -30,6 +30,7 @@ P1は配信・設定取得・費用制御に影響するため先行調査、P2�
 | TR-13 | P2 | 有限TTLでも未再参照DB行が残り続ける | 保存構造確認、容量運用の課題 |
 | TR-14 | P2 | 非空だが不適切な訳文を成功扱いする余地 | 品質リスク、誤訳の実機再現なし |
 | TR-15 | P2 | Paper ACKと非同期表示完了の間の消失窓 | 配信契約の確認・障害試験が必要 |
+| TR-16 | P1 | source未指定の外部投稿が自動判定RPCに届かない | 入口条件の欠陥をコード確認 |
 
 ## TR-01: 同期前のlocale / 翻訳設定GETがPaperで止まる
 
@@ -169,9 +170,19 @@ unknownの原文配送は誤翻訳・余計なAPI呼出しを防ぐ仕様であ�
 - [ ] 翻訳をpendingにしてACK直後に停止 / 切断し、原文を含む許容される配信意味論を試験する。
 - [ ] 保証を強めるならACK遅延だけでなく、再試行の重複排除・有界待機・停止時原文flushをまとめて設計する。
 
+## TR-16: Discordのsource未指定投稿を入口でスキップ
+
+証拠: `BukkitChannel` 200–207付近は `sourceLocale != null && !sourceLocale.isBlank()` を翻訳dispatchの必須条件としている。`PaperIntegrationService.renderAccepted`（148–162付近）はsourceが非空の時だけ文脈に設定する。外部投稿のChannelMemberOtherにはプレイヤーlocaleのfallbackがないため、sourceが空ならDispatcherを呼ばず原文を表示する。
+
+Dispatcherはネットワークモードでsource不明のRPCを許し、Velocityにはその場合の `SourceLanguageDetector` がある。しかし入口でskipするとその判定に届かない。**TR-08の検出精度以前の経路欠落**であり、source明示の投稿だけ翻訳される症状と整合する。Bridgeログの `unspecified` が実際に空値を表すかはBridge側契約も確認する。
+
+- [ ] NETWORK_EDGEの外部投稿はsource不明でもauthority判定へ渡せるよう入口を揃える。ローカルproviderモードの既存source要件は無条件に緩めない。
+- [ ] source空の外部author→Dispatcher→RPC→Velocity detector→ja/en翻訳の経路テストを作る。
+- [ ] 不明言語なら理由付き原文、source明示なら優先、ignore・二重表示防止を維持する。
+
 ## 優先実行順と再現テスト
 
-1. TR-06の最低限の理由診断、TR-11のheartbeat、TR-01の設定取得を先行し、無翻訳の段階を特定する。
+1. TR-06の最低限の理由診断、TR-16の外部投稿入口、TR-11のheartbeat、TR-01の設定取得を先行し、無翻訳の段階を特定する。
 2. TR-02をjoin / transferの決定的テストで確認、修正する。
 3. TR-03 / TR-04 / TR-05を遅延・障害注入テストで確認する。
 4. TR-07 / TR-08の仕様を揃え、TR-09 / TR-10で移行・reloadの回帰を塞ぐ。
