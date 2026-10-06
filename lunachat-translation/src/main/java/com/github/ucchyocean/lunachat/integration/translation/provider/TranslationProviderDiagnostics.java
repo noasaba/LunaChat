@@ -15,7 +15,10 @@ public final class TranslationProviderDiagnostics {
         Throwable current = failure;
         for (int depth = 0; current != null && depth < 8; depth++) {
             if (current instanceof AbstractHttpTranslationProvider.ProviderHttpException httpFailure) {
-                return "HTTP_" + httpFailure.statusCode();
+                StringBuilder code = new StringBuilder("HTTP_").append(httpFailure.statusCode());
+                if (httpFailure.safeApiStatus() != null) code.append('_').append(httpFailure.safeApiStatus());
+                httpFailure.safeDetails().stream().sorted().forEach(detail -> code.append('_').append(detail));
+                return code.toString();
             }
             if (current instanceof HttpTimeoutException || current instanceof SocketTimeoutException
                     || current instanceof TimeoutException) return "TIMEOUT";

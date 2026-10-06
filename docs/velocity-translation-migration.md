@@ -127,9 +127,12 @@ generation access. Existing operator-selected models are never overwritten.
 
 Use two test backends and test accounts with `allowed-languages=en,ja`. Check
 `/lcv status` reports the active `timeoutMs` and safe `providerFailureCodes`
-(for example `HTTP_403`, `HTTP_429`, `TIMEOUT`, or `NETWORK_IO`) alongside
-outcome counts. These codes never include response bodies, credentials, or chat
-text. Then send one short Japanese and one English message. Confirm
+(for example `HTTP_403`, `HTTP_400_INVALID_ARGUMENT_BadRequest_FIELD_THINKING_LEVEL_REASON_API_KEY_INVALID`, `HTTP_429`,
+`TIMEOUT`, or `NETWORK_IO`) alongside outcome counts. For Google-style API
+errors, all recognized status, reason, detail-type, and request-field labels are
+included; free-form response messages, credentials, and chat text are never
+exposed. Then send one short
+Japanese and one English message. Confirm
 one display per recipient, no translation request for same-language recipients,
 and matching output after a repeat. Stop the DB temporarily and confirm original
 text is delivered and provider calls do not continue. For LunaBridge, enable the
