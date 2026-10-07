@@ -212,6 +212,12 @@ public final class PaperIntegrationService {
     /** Called after filters/events and the Bukkit delivery loop have completed. */
     public void accepted(Channel channel, ChannelMember member, String finalContent,
             int recipientsBeforeEvents, int deliveredRecipients) {
+        accepted(channel, member, finalContent, recipientsBeforeEvents, deliveredRecipients, null);
+    }
+
+    /** Preserves the effective per-message source language in network message metadata. */
+    public void accepted(Channel channel, ChannelMember member, String finalContent,
+            int recipientsBeforeEvents, int deliveredRecipients, String effectiveSourceLanguage) {
         if (channel.isPersonalChat()) return;
         if (Boolean.TRUE.equals(canonicalRender.get())) return;
         Pending pending = externalCall.get();
@@ -234,7 +240,8 @@ public final class PaperIntegrationService {
                     proposed.createdAt(), proposed.expiresAt()));
             return;
         }
-        String locale = currentSourceLocale();
+        String locale = effectiveSourceLanguage;
+        if (locale == null || locale.isBlank()) locale = currentSourceLocale();
         if ((locale == null || locale.isBlank())
                 && member instanceof ChannelMemberBukkit bukkit && bukkit.getPlayer() != null) {
             locale = playerLanguage(bukkit.getPlayer());

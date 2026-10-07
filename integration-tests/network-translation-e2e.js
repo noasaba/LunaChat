@@ -1,12 +1,41 @@
+// The temporary mctest stack uses Minecraft 26.2 while Prismarine's data
+// currently only ships the 26.1 chat packet schema. Keep this compatibility
+// shim scoped to the synthetic test client and remove it once native support
+// is available.
+const originalMinecraftData = require('minecraft-data');
+const version = process.env.MC_VERSION || '26.2';
+if (version === '26.2' && !originalMinecraftData('26.2')) {
+  const base = originalMinecraftData('26.1');
+  if (!base) throw new Error('minecraft-data must provide 26.1 data for the temporary 26.2 chat-path shim');
+  const data262 = Object.assign({}, base, {
+    version: Object.assign({}, base.version, {
+      minecraftVersion: '26.2',
+      majorVersion: '26.2',
+      version: 776
+    })
+  });
+  const versionsByMinecraftVersion = Object.assign({}, originalMinecraftData.versionsByMinecraftVersion, {
+    pc: Object.assign({}, originalMinecraftData.versionsByMinecraftVersion.pc, {
+      '26.2': { type: 'pc', minecraftVersion: '26.2', majorVersion: '26.2', version: 776 }
+    })
+  });
+  const patchedMinecraftData = (requested) => requested === '26.2' || requested === 776
+    ? data262
+    : originalMinecraftData(requested);
+  Object.assign(patchedMinecraftData, originalMinecraftData, { versionsByMinecraftVersion });
+  require.cache[require.resolve('minecraft-data')].exports = patchedMinecraftData;
+}
+
 const mc = require('minecraft-protocol');
 
 const host = process.env.MC_HOST || '127.0.0.1';
 const port = Number(process.env.MC_PORT || 28577);
-const version = process.env.MC_VERSION || '26.2';
 const receiverName = process.env.MC_TRANSLATION_RECEIVER || 'LCProbeJa26';
 const senderName = process.env.MC_TRANSLATION_SENDER || 'LCProbeEn26';
 const url = 'https://example.org/?x=1&a=2&b=3#abc';
-const urlPhrase = `Visit ${url}`;
+// Keep enough English prose after URL stripping for the conservative local
+// detector to classify the message without treating the URL itself as text.
+const urlPhrase = `Visit this ${url}`;
 const clients = [];
 const received = new Map();
 const dirtyPreferences = new Map([
@@ -14,6 +43,12 @@ const dirtyPreferences = new Map([
   [senderName, new Set()]
 ]);
 const dirtyPhrases = [];
+
+if (!mc.supportedVersions.includes(version)) {
+  assert(version === '26.2' && mc.supportedVersions.includes('26.1'),
+    `minecraft-protocol does not support MC_VERSION=${version}`);
+  mc.supportedVersions.push('26.2');
+}
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -130,7 +165,7 @@ async function cleanupPhrases() {
   if (!sender) return;
   for (const phrase of dirtyPhrases) {
     const cursor = received.get(senderName).length;
-    sender.chat(`/lunachat translation phrase remove en ja ${phrase}`);
+    sender.chat(`/lunachat translation phrase remove ${phrase.source} ${phrase.target} ${phrase.text}`);
     try {
       await waitFor(senderName, cursor,
         (entry) => entry.raw.includes('定型訳を削除しました') || entry.raw.includes('一致する定型訳がありません'),
@@ -203,19 +238,24 @@ async function main() {
     'Japanese locale confirmation');
   cursor = received.get(senderName).length;
   dirtyPreferences.get(senderName).add('locale');
-  sender.chat('/lunachat locale en');
+  // Intentionally disagree with the first message's English text: source
+  // detection must be per-message, while this saved locale remains the
+  // sender's receive-language preference/fallback.
+  sender.chat('/lunachat locale ja');
   await waitFor(senderName, cursor,
-    (entry) => entry.raw.includes('翻訳先言語を en に設定しました'),
-    'English locale confirmation');
+    (entry) => entry.raw.includes('翻訳先言語を ja に設定しました'),
+    'Japanese sender locale confirmation');
 
-  for (const [sourceText, translation] of [
-    ['hello', 'こんにちは'], [urlPhrase, `こちら ${url}`]
+  for (const phrase of [
+    { source: 'en', target: 'ja', text: 'hello', translation: 'こんにちは' },
+    { source: 'ja', target: 'en', text: 'こんにちは', translation: 'hello' },
+    { source: 'en', target: 'ja', text: urlPhrase, translation: `こちら ${url}` }
   ]) {
     const commandCursor = received.get(senderName).length;
-    dirtyPhrases.push(sourceText);
-    sender.chat(`/lunachat translation phrase add en ja ${sourceText} -- ${translation}`);
+    dirtyPhrases.push(phrase);
+    sender.chat(`/lunachat translation phrase add ${phrase.source} ${phrase.target} ${phrase.text} -- ${phrase.translation}`);
     await waitFor(senderName, commandCursor,
-      (entry) => entry.raw.includes('定型訳を登録しました'), `shared phrase registration (${sourceText})`);
+      (entry) => entry.raw.includes('定型訳を登録しました'), `shared phrase registration (${phrase.text})`);
   }
 
   if (process.env.MC_E2E_FORCE_FAILURE_AFTER_PREFERENCES === '1') {
@@ -231,6 +271,41 @@ async function main() {
   await assertCount(receiverName, helloCursor, translatedHello, 1, 'translated hello');
   await waitFor(senderName, senderHelloCursor, (entry) => entry.raw.includes('hello'), 'sender hello echo');
   await assertCount(senderName, senderHelloCursor, (entry) => entry.raw.includes('hello'), 1, 'sender hello echo');
+
+  // Change only the receiver's target and source text. The sender still has a
+  // saved Japanese locale, but this Japanese message must be detected as ja
+  // and translated to English; detection must not latch onto the last result.
+  cursor = received.get(receiverName).length;
+  dirtyPreferences.get(receiverName).add('locale');
+  receiver.chat('/lunachat locale en');
+  await waitFor(receiverName, cursor,
+    (entry) => entry.raw.includes('翻訳先言語を en に設定しました'), 'English receiver locale');
+  const japaneseCursor = received.get(receiverName).length;
+  const senderJapaneseCursor = received.get(senderName).length;
+  sender.chat('こんにちは');
+  const translatedJapanese = (entry) => entry.raw.includes('hello')
+    && entry.raw.includes('こんにちは') && entry.raw.includes('gray');
+  await waitFor(receiverName, japaneseCursor, translatedJapanese,
+    'Japanese source detected and translated to English');
+  await assertCount(receiverName, japaneseCursor, translatedJapanese, 1,
+    'Japanese-source translation');
+  await waitFor(senderName, senderJapaneseCursor, (entry) => entry.raw.includes('こんにちは'),
+    'Japanese sender echo');
+  await assertCount(senderName, senderJapaneseCursor,
+    (entry) => entry.raw.includes('こんにちは'), 1, 'Japanese sender echo');
+
+  // Exercise the same per-message source resolution on the cross-backend tell path.
+  cursor = received.get(receiverName).length;
+  receiver.chat('/lunachat locale ja');
+  await waitFor(receiverName, cursor,
+    (entry) => entry.raw.includes('翻訳先言語を ja に設定しました'), 'Japanese tell receiver locale');
+  const tellCursor = received.get(receiverName).length;
+  sender.chat(`/tell ${receiverName} hello`);
+  const translatedTell = (entry) => entry.raw.includes('こんにちは')
+    && entry.raw.includes('hello') && entry.raw.includes('gray');
+  await waitFor(receiverName, tellCursor, translatedTell,
+    'English tell detected despite sender Japanese locale');
+  await assertCount(receiverName, tellCursor, translatedTell, 1, 'translated tell');
 
   const fallback = `LC-FALLBACK-${Date.now()}`;
   const fallbackCursor = received.get(receiverName).length;

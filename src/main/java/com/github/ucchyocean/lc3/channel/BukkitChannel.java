@@ -238,7 +238,7 @@ public class BukkitChannel extends Channel {
         // loop.  This keeps the external diagnostic tied to the actual final
         // recipient list rather than only to successful rendering.
         if ( integration != null && !canonicalRender ) {
-            integration.accepted(this, player, finalContent, recipientsBeforeEvents, recipients.size());
+            integration.accepted(this, player, finalContent, recipientsBeforeEvents, recipients.size(), sourceLocale);
         }
 
         // 設定に応じて、コンソールに出力する
