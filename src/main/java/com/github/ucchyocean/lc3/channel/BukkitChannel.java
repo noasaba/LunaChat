@@ -219,8 +219,7 @@ public class BukkitChannel extends Channel {
         boolean detectSourceOnVelocity = integration != null && integration.isNetworkEdge();
         if (integration != null && (sourceKnown || detectSourceOnVelocity)
                 && integration.dispatchTranslation(sourceLocale, message, recipients, format, messageAuthorId, this)) {
-            if (format != null) message = format.toLegacyText();
-            else message = finalContent;
+            message = formatConsoleMessage(format, finalContent);
         } else if (format != null) {
             format.replace("%msg", message);
             BaseComponent[] comps = format.makeTextComponent();
@@ -253,6 +252,14 @@ public class BukkitChannel extends Channel {
 
         // ロギング
         log(originalMessage, name);
+    }
+
+    static String formatConsoleMessage(ClickableFormat format, String body) {
+        if (format == null) return body;
+        // The translated delivery path renders per recipient, but the console
+        // line still needs the original body in its format.
+        format.replace("%msg", body);
+        return format.toLegacyText();
     }
 
     /**
