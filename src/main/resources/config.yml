@@ -15,6 +15,7 @@ enableChannelChat: true
 # You can set the priority of event processing.
 # Use this when it doesn't work well in combination with other plugins.
 # You can specify one of LOWEST, LOW, NORMAL, HIGH, HIGHEST.
+# On Paper, LOWEST and LOW run at NORMAL to let early chat moderation finish.
 # Leave the default HIGH if you're not sure.
 playerChatEventListenerPriority: 'HIGH'
 

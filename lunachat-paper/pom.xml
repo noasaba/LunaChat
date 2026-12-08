@@ -66,7 +66,7 @@
     <dependency><groupId>com.github.ucchyocean</groupId><artifactId>lunachat-api</artifactId></dependency>
     <dependency><groupId>com.github.ucchyocean</groupId><artifactId>lunachat-core</artifactId></dependency>
     <dependency><groupId>com.github.ucchyocean</groupId><artifactId>lunachat-translation</artifactId></dependency>
-    <dependency><groupId>org.spigotmc</groupId><artifactId>spigot-api</artifactId><version>26.2-R0.1-SNAPSHOT</version><scope>provided</scope></dependency>
+    <dependency><groupId>io.papermc.paper</groupId><artifactId>paper-api</artifactId><version>26.2.build.87-stable</version><scope>provided</scope></dependency>
     <dependency><groupId>net.md-5</groupId><artifactId>bungeecord-api</artifactId><version>1.21-R0.4</version><scope>provided</scope></dependency>
     <dependency>
       <groupId>com.github.MilkBowl</groupId><artifactId>VaultAPI</artifactId><version>1.7</version><scope>provided</scope>

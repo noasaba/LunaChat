@@ -16,6 +16,7 @@ enableChannelChat: true
 # イベント処理の優先度を設定できます。
 # 他のプラグインとの組み合わせでうまく動かないときに使用してください。
 # LOWEST, LOW, NORMAL, HIGH, HIGHEST のどれかを指定できます。
+# Paperでは発言制限の判定を先に行うため、LOWESTとLOWはNORMALとして動作します。
 playerChatEventListenerPriority: 'HIGHEST'
 
 

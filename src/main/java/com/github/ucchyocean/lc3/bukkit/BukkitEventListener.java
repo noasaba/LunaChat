@@ -22,6 +22,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.plugin.PluginManager;
 
 import com.github.ucchyocean.lc3.LunaChat;
 import com.github.ucchyocean.lc3.LunaChatAPI;
@@ -50,59 +51,37 @@ import net.md_5.bungee.api.chat.TextComponent;
 public class BukkitEventListener implements Listener {
 
     private static final int MAX_LIST_ITEMS = 8;
+    static final List<EventPriority> CHAT_PRIORITIES = List.of(
+            EventPriority.LOWEST, EventPriority.LOW, EventPriority.NORMAL, EventPriority.HIGH, EventPriority.HIGHEST);
 
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.LOWEST, ignoreCancelled=true)
-    public void onAsyncPlayerChatLowest(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.LOWEST) ) {
-            processChatEvent(event);
+    public static void register(LunaChatBukkit plugin) {
+        PluginManager manager = plugin.getServer().getPluginManager();
+        BukkitEventListener listener = new BukkitEventListener();
+        manager.registerEvents(listener, plugin);
+
+        if (hasPaperChatApi(plugin.getClass().getClassLoader())) {
+            PaperChatListener.register(manager, plugin, listener);
+            return;
+        }
+        for (EventPriority priority : CHAT_PRIORITIES) {
+            manager.registerEvent(AsyncPlayerChatEvent.class, listener, priority, (ignored, event) -> {
+                if (configuredChatPriority() == priority) {
+                    listener.processChatEvent((AsyncPlayerChatEvent) event);
+                }
+            }, plugin, true);
         }
     }
 
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.LOW, ignoreCancelled=true)
-    public void onAsyncPlayerChatLow(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.LOW) ) {
-            processChatEvent(event);
-        }
+    static EventPriority configuredChatPriority() {
+        return EventPriority.valueOf(LunaChat.getConfig().getPlayerChatEventListenerPriority().name());
     }
 
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.NORMAL, ignoreCancelled=true)
-    public void onAsyncPlayerChatNormal(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.NORMAL) ) {
-            processChatEvent(event);
-        }
-    }
-
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.HIGH, ignoreCancelled=true)
-    public void onAsyncPlayerChatHigh(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.HIGH) ) {
-            processChatEvent(event);
-        }
-    }
-
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.HIGHEST, ignoreCancelled=true)
-    public void onAsyncPlayerChatHighest(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.HIGHEST) ) {
-            processChatEvent(event);
+    private static boolean hasPaperChatApi(ClassLoader loader) {
+        try {
+            Class.forName("io.papermc.paper.event.player.AsyncChatEvent", false, loader);
+            return true;
+        } catch (ClassNotFoundException unavailable) {
+            return false;
         }
     }
 
@@ -181,7 +160,7 @@ public class BukkitEventListener implements Listener {
      * プレイヤーのチャットごとに呼び出されるメソッド
      * @param event チャットイベント
      */
-    private void processChatEvent(AsyncPlayerChatEvent event) {
+    void processChatEvent(AsyncPlayerChatEvent event) {
 
         LunaChatConfig config = LunaChat.getConfig();
         com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
@@ -675,16 +654,6 @@ public class BukkitEventListener implements Listener {
      */
     private void logNormalChat(String message, String player) {
         LunaChat.getNormalChatLogger().log(message, player);
-    }
-
-    /**
-     * 指定されたEventPriorityが、LunaChatConfigで指定されているEventPriorityと一致するかどうかを調べる
-     * @param priority
-     * @return 一致するかどうか
-     */
-    private boolean matchesEventPriority(EventPriority priority) {
-        String c = LunaChat.getConfig().getPlayerChatEventListenerPriority().name();
-        return c.equals(priority.name());
     }
 
     /**
