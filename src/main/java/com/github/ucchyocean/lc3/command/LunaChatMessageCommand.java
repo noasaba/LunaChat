@@ -13,7 +13,6 @@ import java.util.logging.Level;
 import com.github.ucchyocean.lc3.LunaChat;
 import com.github.ucchyocean.lc3.LunaChatAPI;
 import com.github.ucchyocean.lc3.Messages;
-import com.github.ucchyocean.lc3.bukkit.event.LunaChatBukkitPlayerSpeechEvent;
 import com.github.ucchyocean.lc3.channel.Channel;
 import com.github.ucchyocean.lc3.channel.ChannelManager;
 import com.github.ucchyocean.lc3.member.ChannelMember;
@@ -22,7 +21,6 @@ import com.github.ucchyocean.lc3.util.PlayerVisibility;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMemberOther;
-import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.SourceLanguageOverride;
 
@@ -117,9 +115,6 @@ public class LunaChatMessageCommand {
 
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole()) && inviter instanceof ChannelMemberBukkit bukkit
                 && bukkit.getPlayer() != null) {
-            if (!body.isEmpty() && LunaChatBukkitPlayerSpeechEvent.isDenied(bukkit.getPlayer())) {
-                return;
-            }
             com.github.ucchyocean.lc3.LunaChatBukkit paper = (com.github.ucchyocean.lc3.LunaChatBukkit)LunaChat.getPlugin();
             String sourceLanguage = prepared.sourceLanguageOr(
                     paper.getIntegrationService().playerLanguage(bukkit.getPlayer()));
@@ -220,6 +215,7 @@ public class LunaChatMessageCommand {
 
     static void sendNetworkTellFailure(ChannelMember sender, String targetName, String status) {
         switch (status) {
+            case "MUTED" -> { /* The speech listener already notified the sender. */ }
             case "NOT_FOUND" -> sender.sendMessage(Messages.errmsgNotfoundPlayer(targetName));
             case "SELF" -> sender.sendMessage(Messages.errmsgCannotSendPMSelf());
             case "TIMEOUT" -> sender.sendMessage("LunaChat private message delivery timed out; please try again.");

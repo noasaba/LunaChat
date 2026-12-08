@@ -2,6 +2,7 @@ package com.github.ucchyocean.lc3.integration;
 
 import com.github.ucchyocean.lc3.LunaChatConfig;
 import com.github.ucchyocean.lc3.LunaChatBukkit;
+import com.github.ucchyocean.lc3.bukkit.event.LunaChatBukkitPlayerSpeechEvent;
 import com.github.ucchyocean.lc3.channel.Channel;
 import com.github.ucchyocean.lc3.channel.ChannelManager;
 import com.github.ucchyocean.lc3.member.ChannelMember;
@@ -10,6 +11,7 @@ import com.github.ucchyocean.lunachat.api.*;
 import com.github.ucchyocean.lunachat.core.ExternalDeliverySink;
 import com.github.ucchyocean.lunachat.core.InMemoryChannelDirectory;
 import com.github.ucchyocean.lunachat.core.IntegrationRuntime;
+import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 import com.github.ucchyocean.lunachat.core.translation.TranslationPhraseBook;
 import org.bukkit.Bukkit;
@@ -27,6 +29,7 @@ import java.util.UUID;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 /** Paper discovery/lifecycle adapter around the platform-independent runtime. */
 public final class PaperIntegrationService {
@@ -625,16 +628,28 @@ public final class PaperIntegrationService {
 
     ChannelManager channelManager() { return manager; }
 
-    public CompletableFuture<com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec.Result> requestPrivate(
+    public CompletableFuture<PrivateMessageCodec.Result> requestPrivate(
             UUID sender, String senderName, String targetName, String content) {
         return requestPrivate(sender, senderName, targetName, content, "");
     }
 
-    public CompletableFuture<com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec.Result> requestPrivate(
+    public CompletableFuture<PrivateMessageCodec.Result> requestPrivate(
             UUID sender, String senderName, String targetName, String content, String sourceLocale) {
         if (networkEdge == null) return CompletableFuture.completedFuture(
-                new com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec.Result("UNAVAILABLE", null, "", null));
-        return networkEdge.requestPrivate(sender, senderName, targetName, content, sourceLocale);
+                new PrivateMessageCodec.Result("UNAVAILABLE", null, "", null));
+        return requestPrivateFromPlayer(Bukkit.getPlayer(sender), content,
+                player -> networkEdge.requestPrivate(player.getUniqueId(), senderName, targetName, content, sourceLocale));
+    }
+
+    static CompletableFuture<PrivateMessageCodec.Result> requestPrivateFromPlayer(Player player, String content,
+            Function<Player, CompletableFuture<PrivateMessageCodec.Result>> send) {
+        if (player == null) {
+            return CompletableFuture.completedFuture(new PrivateMessageCodec.Result("NOT_FOUND", null, "", null));
+        }
+        if (!content.isEmpty() && LunaChatBukkitPlayerSpeechEvent.isDenied(player)) {
+            return CompletableFuture.completedFuture(new PrivateMessageCodec.Result("MUTED", null, "", null));
+        }
+        return send.apply(player);
     }
 
     public java.util.List<String> visibleNetworkPlayerNames(ChannelMember sender, String prefix) {

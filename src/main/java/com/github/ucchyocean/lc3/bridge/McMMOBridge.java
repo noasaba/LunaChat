@@ -5,12 +5,12 @@
  */
 package com.github.ucchyocean.lc3.bridge;
 
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -20,10 +20,13 @@ import com.github.ucchyocean.lc3.LunaChatAPI;
 import com.github.ucchyocean.lc3.LunaChatBukkit;
 import com.github.ucchyocean.lc3.LunaChatConfig;
 import com.github.ucchyocean.lc3.bukkit.BukkitRecipientChatJapanizeTask;
+import com.github.ucchyocean.lc3.bukkit.event.LunaChatBukkitPlayerSpeechEvent;
 import com.github.ucchyocean.lc3.japanize.JapanizeType;
 import com.github.ucchyocean.lc3.member.ChannelMember;
 import com.github.ucchyocean.lc3.util.Utility;
 import com.gmail.nossr50.api.PartyAPI;
+import com.gmail.nossr50.events.chat.McMMOAdminChatEvent;
+import com.gmail.nossr50.events.chat.McMMOChatEvent;
 import com.gmail.nossr50.events.chat.McMMOPartyChatEvent;
 
 /**
@@ -36,20 +39,20 @@ public class McMMOBridge implements Listener {
      * mcMMOのパーティチャットが発生したときのイベント
      * @param event
      */
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onMcMMOPartyChatEvent(McMMOPartyChatEvent event) {
+        Player sender = resolvePlayer(event);
+        if (sender == null) return;
+        if (LunaChatBukkitPlayerSpeechEvent.isDenied(sender)) {
+            event.setCancelled(true);
+            return;
+        }
 
         // mcMMOから、パーティのメンバーを取得する
         List<Player> recipients = PartyAPI.getOnlineMembers(event.getParty());
 
         String message = event.getMessage();
-        String senderName = resolveSenderName(event);
-        if ( senderName == null ) {
-            LunaChat.getPlugin().log(java.util.logging.Level.WARNING,
-                    "Unable to resolve the mcMMO party chat sender.");
-            return;
-        }
-        ChannelMember player = ChannelMember.getChannelMember(senderName);
+        ChannelMember player = ChannelMember.getChannelMember(sender);
         LunaChatConfig config = LunaChat.getConfig();
         LunaChatAPI api = LunaChat.getAPI();
 
@@ -120,25 +123,26 @@ public class McMMOBridge implements Listener {
         event.setMessage(message);
     }
 
-    /**
-     * mcMMO 2.1.154 removed getSender() in favour of
-     * getDisplayName(ChatChannel). Reflection keeps older releases compatible.
-     */
-    static String resolveSenderName(Object event) {
+    @EventHandler(ignoreCancelled = true)
+    public void onMcMMOAdminChatEvent(McMMOAdminChatEvent event) {
+        if (LunaChatBukkitPlayerSpeechEvent.isDenied(resolvePlayer(event))) {
+            event.setCancelled(true);
+        }
+    }
+
+    private static Player resolvePlayer(McMMOChatEvent event) {
         try {
-            ClassLoader loader = event.getClass().getClassLoader();
-            Class<?> channelClass = Class.forName(
-                    "com.gmail.nossr50.datatypes.chat.ChatChannel", true, loader);
-            @SuppressWarnings({ "rawtypes", "unchecked" })
-            Object party = Enum.valueOf((Class<? extends Enum>)channelClass, "PARTY");
-            Method displayName = event.getClass().getMethod("getDisplayName", channelClass);
-            return (String)displayName.invoke(event, party);
-        } catch (ReflectiveOperationException | LinkageError modernApiUnavailable) {
+            var author = event.getAuthor();
+            return author != null && author.isPlayer() ? Bukkit.getPlayer(author.uuid()) : null;
+        } catch (LinkageError olderMcMMO) {
             try {
-                return (String)event.getClass().getMethod("getSender").invoke(event);
-            } catch (ReflectiveOperationException | LinkageError legacyApiUnavailable) {
+                Object sender = event.getClass().getMethod("getSender").invoke(event);
+                if (sender instanceof Player player) return player;
+                return sender instanceof String name ? Bukkit.getPlayerExact(name) : null;
+            } catch (ReflectiveOperationException unavailable) {
                 return null;
             }
         }
     }
+
 }
