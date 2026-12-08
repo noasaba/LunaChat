@@ -22,6 +22,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import com.github.ucchyocean.lc3.bukkit.event.LunaChatBukkitPlayerSpeechEvent;
 import org.bukkit.plugin.PluginManager;
 
 import com.github.ucchyocean.lc3.LunaChat;
@@ -161,6 +162,10 @@ public class BukkitEventListener implements Listener {
      * @param event チャットイベント
      */
     void processChatEvent(AsyncPlayerChatEvent event) {
+        if (LunaChatBukkitPlayerSpeechEvent.isDenied(event.getPlayer())) {
+            event.setCancelled(true);
+            return;
+        }
 
         LunaChatConfig config = LunaChat.getConfig();
         com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =

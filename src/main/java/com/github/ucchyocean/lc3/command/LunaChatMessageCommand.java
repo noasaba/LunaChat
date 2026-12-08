@@ -13,6 +13,7 @@ import java.util.logging.Level;
 import com.github.ucchyocean.lc3.LunaChat;
 import com.github.ucchyocean.lc3.LunaChatAPI;
 import com.github.ucchyocean.lc3.Messages;
+import com.github.ucchyocean.lc3.bukkit.event.LunaChatBukkitPlayerSpeechEvent;
 import com.github.ucchyocean.lc3.channel.Channel;
 import com.github.ucchyocean.lc3.channel.ChannelManager;
 import com.github.ucchyocean.lc3.member.ChannelMember;
@@ -116,6 +117,9 @@ public class LunaChatMessageCommand {
 
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole()) && inviter instanceof ChannelMemberBukkit bukkit
                 && bukkit.getPlayer() != null) {
+            if (!body.isEmpty() && LunaChatBukkitPlayerSpeechEvent.isDenied(bukkit.getPlayer())) {
+                return;
+            }
             com.github.ucchyocean.lc3.LunaChatBukkit paper = (com.github.ucchyocean.lc3.LunaChatBukkit)LunaChat.getPlugin();
             String sourceLanguage = prepared.sourceLanguageOr(
                     paper.getIntegrationService().playerLanguage(bukkit.getPlayer()));

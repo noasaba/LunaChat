@@ -28,9 +28,11 @@ import com.github.ucchyocean.lc3.LunaChatMode;
 import com.github.ucchyocean.lc3.Messages;
 import com.github.ucchyocean.lc3.NGWordAction;
 import com.github.ucchyocean.lc3.bridge.DynmapBridge;
+import com.github.ucchyocean.lc3.bukkit.event.LunaChatBukkitPlayerSpeechEvent;
 import com.github.ucchyocean.lc3.event.EventResult;
 import com.github.ucchyocean.lc3.japanize.JapanizeType;
 import com.github.ucchyocean.lc3.member.ChannelMember;
+import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMemberOther;
 import com.github.ucchyocean.lc3.util.ChatColor;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
@@ -249,6 +251,10 @@ public abstract class Channel {
      * @param message 発言をするメッセージ
      */
     public void chat(ChannelMember player, String message) {
+        if (player instanceof ChannelMemberBukkit member
+                && LunaChatBukkitPlayerSpeechEvent.isDenied(member.getPlayer())) {
+            return;
+        }
 
         // 発言権限を確認する
         String node = PERMISSION_SPEAK_PREFIX + "." + getName();
