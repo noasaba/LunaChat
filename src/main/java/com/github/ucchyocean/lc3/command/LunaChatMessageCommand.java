@@ -149,14 +149,9 @@ public class LunaChatMessageCommand {
             return;
         }
 
-        if ( !PlayerNameValidator.isValidName(invitedName,
-                LunaChat.getConfig().getMaxPlayerNameLength()) ) {
-            inviter.sendMessage(Messages.errmsgNotfoundPlayer(invitedName));
-            return;
-        }
-
         // 招待相手が存在するかどうかを確認する
-        ChannelMember invited = ChannelMember.getChannelMember(invitedName);
+        ChannelMember invited = PlayerNameValidator.isValidUuidReference(invitedName)
+                ? null : ChannelMember.getChannelMember(invitedName);
         if ( invited == null || !invited.isOnline()
                 || !PlayerVisibility.isVisibleTo(inviter, invited) ) {
             inviter.sendMessage(Messages.errmsgNotfoundPlayer(invitedName));

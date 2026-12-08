@@ -52,12 +52,14 @@ public class ChannelMemberPlayer extends ChannelMemberBukkit {
      * @return ChannelMemberPlayer
      */
     public static ChannelMemberPlayer getChannelMemberPlayerFromName(String name) {
-        if ( !PlayerNameValidator.isValidName(name,
-                LunaChat.getConfig().getMaxPlayerNameLength()) ) return null;
+        if (name == null || name.isEmpty()) return null;
+        // The server has already accepted the exact online name, including any Floodgate prefix.
         Player player = Bukkit.getPlayerExact(name);
         if ( player != null ) {
             return new ChannelMemberPlayer(player.getUniqueId());
         }
+        if ( !PlayerNameValidator.isValidName(name,
+                LunaChat.getConfig().getMaxPlayerNameLength()) ) return null;
         @SuppressWarnings("deprecation")
         OfflinePlayer offline = Bukkit.getOfflinePlayer(name);
         if ( offline != null && offline.getUniqueId() != null ) {
@@ -95,13 +97,13 @@ public class ChannelMemberPlayer extends ChannelMemberBukkit {
      */
     @Override
     public String getName() {
-        String cache = LunaChat.getUUIDCacheData().get(id.toString());
-        if ( cache != null ) {
-            return cache;
-        }
         Player player = Bukkit.getPlayer(id);
         if ( player != null ) {
             return player.getName();
+        }
+        String cache = LunaChat.getUUIDCacheData().get(id.toString());
+        if ( cache != null ) {
+            return cache;
         }
         OfflinePlayer offlineplayer = Bukkit.getOfflinePlayer(id);
         if ( offlineplayer != null ) {
@@ -297,16 +299,8 @@ public class ChannelMemberPlayer extends ChannelMemberBukkit {
         if ( nameOrUuid == null ) return null;
         if ( PlayerNameValidator.isValidUuidReference(nameOrUuid) ) {
             return new ChannelMemberPlayer(nameOrUuid.substring(1));
-        } else if ( PlayerNameValidator.isValidName(nameOrUuid,
-                LunaChat.getConfig().getMaxPlayerNameLength()) ) {
-            Player online = Bukkit.getPlayerExact(nameOrUuid);
-            if (online != null) return new ChannelMemberPlayer(online.getUniqueId());
-            @SuppressWarnings("deprecation")
-            OfflinePlayer op = Bukkit.getOfflinePlayer(nameOrUuid);
-            if ( op == null ) return null;
-            return new ChannelMemberPlayer(op.getUniqueId());
         }
-        return null;
+        return getChannelMemberPlayerFromName(nameOrUuid);
     }
 
     public ChannelMemberOther toChannelMemberOther() {
