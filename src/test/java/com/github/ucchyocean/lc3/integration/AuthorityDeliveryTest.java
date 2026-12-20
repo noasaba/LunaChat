@@ -28,6 +28,8 @@ public class AuthorityDeliveryTest {
         List<PaperIntegrationService> services = new ArrayList<>();
         try {
             for (String field : List.of("instance", "mode", "esender")) remember(restore, LunaChat.class, field);
+            for (String field : List.of("resources", "_messageFolder", "_jar")) remember(restore, Messages.class, field);
+            Messages.initialize(new java.io.File("target/classes"), null, "ja");
             remember(restore, Bukkit.class, "server");
             remember(restore, PaperIntegrationService.class, "current");
             var plugin = new LunaChatStandalone(Files.createTempDirectory("authority-delivery").toFile());

@@ -22,7 +22,7 @@ jobs:
           set -euo pipefail
           rm -rf -- .gradle
           echo '<settings><mirrors><mirror><id>central-google</id><url>https://maven-central.storage-download.googleapis.com/maven2</url><mirrorOf>central</mirrorOf></mirror></mirrors></settings>' > "$RUNNER_TEMP/settings.xml"
-          mvn -s "$RUNNER_TEMP/settings.xml" -B -ntp -DreuseForks=false -pl lunachat-paper -am clean verify
+          mvn -s "$RUNNER_TEMP/settings.xml" -B -ntp -pl lunachat-paper -am clean verify
           mkdir ci-output
           python3 - <<'PY'
           from pathlib import Path
