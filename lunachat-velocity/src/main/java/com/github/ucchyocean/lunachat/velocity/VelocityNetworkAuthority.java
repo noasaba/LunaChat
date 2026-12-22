@@ -4,6 +4,7 @@ import com.github.ucchyocean.lunachat.api.AcceptedMessage;
 import com.github.ucchyocean.lunachat.core.InMemoryChannelDirectory;
 import com.github.ucchyocean.lunachat.core.IntegrationRuntime;
 import com.github.ucchyocean.lunachat.core.network.AcceptedMessageCodec;
+import com.github.ucchyocean.lunachat.core.network.RoutedMessageCodec;
 import com.github.ucchyocean.lunachat.core.network.ChannelStateCodec;
 import com.github.ucchyocean.lunachat.core.network.AuthoritySnapshotCodec;
 import com.github.ucchyocean.lunachat.core.network.ChannelCreateCodec;
@@ -16,7 +17,14 @@ import com.github.ucchyocean.lunachat.core.network.SecureFrame;
 import com.github.ucchyocean.lunachat.core.network.SecureFrameCodec;
 import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
 import com.github.ucchyocean.lunachat.core.network.PresenceCodec;
+import com.github.ucchyocean.lunachat.core.network.PlayerPreferencesCodec;
 import com.github.ucchyocean.lunachat.core.network.NetworkProtocol;
+import com.github.ucchyocean.lunachat.core.network.ExternalTranslationDemandCodec;
+import com.github.ucchyocean.lunachat.core.network.TranslationRpcCodec;
+import com.github.ucchyocean.lunachat.core.network.TranslationPhraseCodec;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import com.github.ucchyocean.lunachat.core.translation.TranslationResult;
+import com.github.ucchyocean.lunachat.api.SourceLanguageDetector;
 import com.github.ucchyocean.lunachat.api.RuntimeRole;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.proxy.ProxyServer;
@@ -33,6 +41,9 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 /** Velocity network authority and authenticated routing state machine. */
 final class VelocityNetworkAuthority implements AutoCloseable {
@@ -45,13 +56,19 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final int protocolVersion;
     private final AuthorityChannelStore store;
     private final AuthorityMembershipStore memberships;
+    private final AuthorityPlayerPreferencesStore playerPreferenceStore;
     private final InMemoryChannelDirectory directory = new InMemoryChannelDirectory();
     private final SecureFrameCodec secure;
     private final AcceptedMessageCodec messages = new AcceptedMessageCodec();
+    private final RoutedMessageCodec routedMessages = new RoutedMessageCodec();
     private final AuthoritySnapshotCodec channelStates = new AuthoritySnapshotCodec();
     private final ChannelCreateCodec channelCreates = new ChannelCreateCodec();
     private final PrivateMessageCodec privateMessages = new PrivateMessageCodec();
     private final PresenceCodec presences = new PresenceCodec();
+    private final PlayerPreferencesCodec playerPreferences = new PlayerPreferencesCodec();
+    private final ExternalTranslationDemandCodec externalTranslationDemands = new ExternalTranslationDemandCodec();
+    private final TranslationRpcCodec translationRpc = new TranslationRpcCodec();
+    private final TranslationPhraseCodec translationPhrases = new TranslationPhraseCodec();
     private volatile PresenceVisibilityProvider presenceVisibilityProvider;
     private record PendingPrivate(String sourceNode, String targetNode, UUID target, Instant expires, int attempts) {}
     private final Map<UUID, PendingPrivate> privatePending = new ConcurrentHashMap<>();
@@ -59,34 +76,108 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private final Map<UUID, SecureFrame> privateFrames = new ConcurrentHashMap<>();
     private record CreateKey(String node, UUID session, UUID request) {}
     private record CreateReceipt(ChannelCreateCodec.Request request, String result, Instant expires) {}
+    private static final Duration PREFERENCE_PUSH_TIMEOUT = Duration.ofSeconds(8);
+    private static final Duration PREFERENCE_PUSH_RETRY = Duration.ofSeconds(1);
+    private static final int MAX_PENDING_PREFERENCE_PUSHES = 4096;
+    private static final int MAX_PENDING_PREFERENCE_OPERATIONS = 1024;
+    private record PreferencePushKey(String node, UUID owner) {}
+    private long preferencePushOrder;
+    private static final class PendingPreferencePush {
+        private final UUID id;
+        private final UUID operationId;
+        private final long order;
+        private PreferencePushKey key;
+        private PlayerPreferencesCodec.Preferences preferences;
+        private final Instant expires;
+        private Instant nextAttempt;
+        private int attempts;
+        private PendingPreferencePush(UUID id, UUID operationId, long order, PreferencePushKey key,
+                PlayerPreferencesCodec.Preferences preferences, Instant expires, Instant nextAttempt) {
+            this.id = id;
+            this.operationId = operationId;
+            this.order = order;
+            this.key = key;
+            this.preferences = preferences;
+            this.expires = expires;
+            this.nextAttempt = nextAttempt;
+        }
+    }
+    private static final class PendingPreferenceOperation {
+        private final String sourceNode;
+        private final UUID sessionId;
+        private final long epoch;
+        private final UUID requestId;
+        private PlayerPreferencesCodec.State response;
+        private final Set<UUID> awaiting;
+        private final Instant expires;
+        private boolean failed;
+        private PendingPreferenceOperation(String sourceNode, SecureFrame request,
+                PlayerPreferencesCodec.State response, Set<UUID> awaiting, Instant expires, boolean failed) {
+            this.sourceNode = sourceNode;
+            this.sessionId = request.sessionId();
+            this.epoch = request.epoch();
+            this.requestId = request.logicalMessageId();
+            this.response = response;
+            this.awaiting = new HashSet<>(awaiting);
+            this.expires = expires;
+            this.failed = failed;
+        }
+    }
     private final Map<CreateKey, CreateReceipt> createReceipts = new LinkedHashMap<>();
     private final Map<String, Session> sessions = new ConcurrentHashMap<>();
     private final Map<String, ReliableOutbox> outboxes = new ConcurrentHashMap<>();
     private final Map<String, ReliableOutbox> presenceOutboxes = new ConcurrentHashMap<>();
+    private final java.util.Set<String> presenceResyncPending = ConcurrentHashMap.newKeySet();
     /**
      * External publishes remain pending until a Paper edge acknowledges that
      * LunaChat accepted and rendered the canonical message.  Putting a frame
      * in an outbox is transport admission only; it is not API admission.
      */
     private final Map<UUID, PendingExternal> pendingExternal = new ConcurrentHashMap<>();
+    private final Map<UUID, PendingPreferencePush> pendingPreferencePushes = new LinkedHashMap<>();
+    private final Map<PreferencePushKey, UUID> activePreferencePushes = new HashMap<>();
+    private final Map<UUID, PendingPreferenceOperation> pendingPreferenceOperations = new LinkedHashMap<>();
     private final Map<UUID, Instant> inboundReceipts = new LinkedHashMap<>();
     private final Map<UUID, Instant> inboundPending = new LinkedHashMap<>();
     private final AtomicLong sequence = new AtomicLong();
     private final int pendingCapacity;
     private final int receiptCapacity;
+    private final byte[] networkSecretFingerprint;
     private final IntegrationRuntime runtime;
+    private volatile VelocityTranslationRuntime translationRuntime;
+    private final VelocityTranslationPhraseStore translationPhraseStore;
+    private record TranslationRequestKey(String node, UUID session, UUID request) {}
+    private final java.util.Set<TranslationRequestKey> pendingTranslationRequests = ConcurrentHashMap.newKeySet();
+    private static final int MAX_PENDING_TRANSLATION_REQUESTS = 512;
+    private final java.util.concurrent.Semaphore translationSlots =
+            new java.util.concurrent.Semaphore(MAX_PENDING_TRANSLATION_REQUESTS);
+    private final ConcurrentHashMap<String, LongAdder> translationClosedReasons = new ConcurrentHashMap<>();
+    private AutoCloseable externalTranslationDemandSubscription;
 
     VelocityNetworkAuthority(ProxyServer proxy, Logger logger, ChannelIdentifier channel,
             AuthorityChannelStore store, byte[] secret, int pendingCapacity, int receiptCapacity) throws IOException {
+        this(proxy, logger, channel, store, secret, pendingCapacity, receiptCapacity,
+                VelocityTranslationRuntime.disabled());
+    }
+
+    VelocityNetworkAuthority(ProxyServer proxy, Logger logger, ChannelIdentifier channel,
+            AuthorityChannelStore store, byte[] secret, int pendingCapacity, int receiptCapacity,
+            VelocityTranslationRuntime translationRuntime) throws IOException {
         this.proxy = proxy;
         this.logger = logger;
         this.channel = channel;
         this.protocolVersion = channel.getId().endsWith("network_v6") ? 6
-                : channel.getId().endsWith("network_v7") ? 7 : NetworkProtocol.VERSION;
+                : channel.getId().endsWith("network_v7") ? 7
+                : channel.getId().endsWith("network_v8") ? 8
+                : channel.getId().endsWith("network_v9") ? 9 : NetworkProtocol.VERSION;
         this.store = store;
         this.memberships = new AuthorityMembershipStore(store.directory(), store.snapshot(), store.settings());
+        this.playerPreferenceStore = new AuthorityPlayerPreferencesStore(store.directory());
         this.pendingCapacity = pendingCapacity;
         this.receiptCapacity = receiptCapacity;
+        this.networkSecretFingerprint = fingerprint(secret);
+        this.translationRuntime = Objects.requireNonNull(translationRuntime);
+        this.translationPhraseStore = new VelocityTranslationPhraseStore(store.directory(), logger);
         directory.replace(store.snapshot());
         secure = new SecureFrameCodec(protocolVersion, secret, new ReplayWindow(receiptCapacity), Clock.systemUTC());
         proxy.getAllServers().forEach(server -> {
@@ -94,8 +185,19 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             outboxes.put(node, new ReliableOutbox(pendingCapacity, 8, Duration.ofSeconds(1)));
             presenceOutboxes.put(node, new ReliableOutbox(pendingCapacity, 8, Duration.ofSeconds(1)));
         });
-        runtime = IntegrationRuntime.authority(RuntimeRole.NETWORK_AUTHORITY, directory, this::commitExternal,
+        runtime = IntegrationRuntime.authority(RuntimeRole.NETWORK_AUTHORITY, directory,
+                new com.github.ucchyocean.lunachat.core.ExternalDeliverySink() {
+                    @Override public java.util.concurrent.CompletionStage<AcceptedMessage> commit(AcceptedMessage message) {
+                        return commitExternal(message, "");
+                    }
+                    @Override public java.util.concurrent.CompletionStage<AcceptedMessage> commit(
+                            AcceptedMessage message, String sourceLanguage) {
+                        return commitExternal(message, sourceLanguage);
+                    }
+                },
                 Clock.systemUTC(), "velocity", pendingCapacity, receiptCapacity);
+        externalTranslationDemandSubscription = runtime.observeExternalTranslationDemandChanges(
+                this::publishExternalTranslationDemandSnapshot);
     }
 
     IntegrationRuntime runtime() { return runtime; }
@@ -164,9 +266,74 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         for (String node : sessions.keySet()) sendState(node);
     }
     synchronized String statusLine() {
-        long synchronizedNodes = sessions.keySet().stream().filter(this::isCatalogSynchronized).count();
+        List<String> registeredNodes = proxy.getAllServers().stream()
+                .map(server -> server.getServerInfo().getName()).sorted().toList();
+        List<String> synchronizedNodes = registeredNodes.stream().filter(this::isCatalogSynchronized).toList();
+        List<String> unsynchronizedNodes = registeredNodes.stream().filter(node -> !isCatalogSynchronized(node)).toList();
+        VelocityTranslationRuntime translation = translationRuntime;
         return "LunaChat authority READY: channels=" + store.snapshot().size() + ", connectedBackends="
-                + sessions.size() + ", synchronizedBackends=" + synchronizedNodes + ", revision=" + memberships.snapshot().revision();
+                + sessions.size() + ", synchronizedBackends=" + synchronizedNodes.size() + ", synchronizedNodes="
+                + synchronizedNodes + ", unsynchronizedNodes=" + unsynchronizedNodes + ", revision="
+                + memberships.snapshot().revision() + ", translation=" + translation.status()
+                + ", translationClosedReasons=" + translationClosedReasons.entrySet().stream()
+                        .filter(entry -> entry.getValue().sum() > 0)
+                        .sorted(Map.Entry.comparingByKey())
+                        .map(entry -> entry.getKey() + ":" + entry.getValue().sum()).toList()
+                + ", translationPhrases=" + translationPhraseStore.list(0).total();
+    }
+
+    synchronized String reloadConfiguration() {
+        byte[] candidateSecret = null;
+        int candidatePending;
+        int candidateReceipts;
+        try {
+            java.util.Properties networkConfig = new VelocityNetworkConfig(store.directory()).load();
+            candidateSecret = LunaChatVelocity.resolveSecret(networkConfig);
+            candidatePending = VelocityNetworkConfig.bounded(networkConfig, "maxPending", 256);
+            candidateReceipts = VelocityNetworkConfig.bounded(networkConfig, "receiptCapacity", 4096);
+        } catch (Exception invalidNetworkConfig) {
+            if (candidateSecret != null) java.util.Arrays.fill(candidateSecret, (byte) 0);
+            return "LunaChat config reload rejected; current config kept (network.properties is invalid)";
+        }
+        try {
+            if (!MessageDigest.isEqual(networkSecretFingerprint, fingerprint(candidateSecret))
+                    || candidatePending != pendingCapacity || candidateReceipts != receiptCapacity) {
+                return "LunaChat config reload not applied: network.properties transport settings changed; "
+                        + "restart Velocity and every Paper backend together. Other settings were left unchanged.";
+            }
+        } finally {
+            java.util.Arrays.fill(candidateSecret, (byte) 0);
+        }
+
+        VelocityTranslationRuntime replacement = VelocityTranslationRuntime.load(store.directory(), logger);
+        if (!replacement.canActivateAfterReload()) {
+            String rejectedStatus = replacement.status();
+            replacement.close();
+            return "LunaChat translation config reload rejected; current config kept ("
+                    + rejectedStatus + ")";
+        }
+        final int reloadedPhrases;
+        try {
+            reloadedPhrases = translationPhraseStore.reload();
+        } catch (IOException failure) {
+            replacement.close();
+            return "LunaChat config reload rejected; current config kept (translation phrase file could not be read)";
+        }
+        VelocityTranslationRuntime previous = translationRuntime;
+        if (previous != null) previous.retire();
+        replacement.inheritRateBudget(previous);
+        translationRuntime = replacement;
+        return "LunaChat live config reloaded: " + replacement.status()
+                + ", translationPhrases=" + reloadedPhrases
+                + ". Active requests on the previous provider are draining; queued requests fall back to original text.";
+    }
+
+    private static byte[] fingerprint(byte[] secret) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(secret);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
     }
     private void refreshAuthority() throws IOException {
         memberships.refreshCatalog(store.snapshot(), store.settings());
@@ -195,6 +362,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                         sourceNode.getBytes(StandardCharsets.UTF_8), Instant.now().plusSeconds(10));
                 sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.STATE, null,
                         channelStates.encode(memberships.snapshot()), Instant.now().plusSeconds(30));
+                sendExternalTranslationDemandState(sourceNode);
                 return;
             }
             requireSession(sourceNode, frame);
@@ -208,8 +376,17 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     throw new FrameAuthenticationException("channel catalog acknowledgement mismatch");
                 }
                 Session session = sessions.get(sourceNode);
+                boolean catalogWasSynchronized = isCatalogSynchronized(sourceNode);
                 sessions.put(sourceNode, new Session(session.id(), session.epoch(), acknowledged.revision()));
-                if (protocolVersion >= 7) sendPresenceSnapshot(sourceNode);
+                ReliableOutbox presenceOutbox = presenceOutboxes.get(sourceNode);
+                boolean presenceResyncAcknowledged =
+                        NetworkProtocol.PRESENCE_RESYNC_STATE_MARKER.equals(frame.logicalMessageId());
+                boolean presenceDirectoryRebuilt = !catalogWasSynchronized || presenceResyncAcknowledged;
+                if (presenceOutbox != null && presenceDirectoryRebuilt) {
+                    presenceOutbox.clear();
+                }
+                if (presenceResyncAcknowledged) presenceResyncPending.remove(sourceNode);
+                if (protocolVersion >= 7 && presenceDirectoryRebuilt) sendPresenceSnapshot(sourceNode);
             } else if (frame.type() == FrameType.MEMBER_CHANGE && frame.logicalMessageId() != null) {
                 // Only authenticated server connections reach this path. Paper
                 // invokes it after its existing command permissions/events.
@@ -223,6 +400,16 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.MEMBER_RESULT,
                         frame.logicalMessageId(), result.getBytes(StandardCharsets.UTF_8), Instant.now().plusSeconds(30));
                 for (String node : sessions.keySet()) sendState(node);
+            } else if ((frame.type() == FrameType.PLAYER_PREFERENCES_GET
+                    || frame.type() == FrameType.PLAYER_PREFERENCES_SET) && frame.logicalMessageId() != null) {
+                handlePlayerPreferences(sourceNode, frame);
+            } else if (frame.type() == FrameType.TRANSLATION_REQUEST && frame.logicalMessageId() != null) {
+                handleTranslationRequest(sourceNode, frame);
+            } else if (frame.type() == FrameType.TRANSLATION_PHRASE_REQUEST
+                    && frame.logicalMessageId() != null) {
+                handleTranslationPhraseRequest(sourceNode, frame);
+            } else if (frame.type() == FrameType.PLAYER_PREFERENCES_ACK && frame.logicalMessageId() != null) {
+                handlePlayerPreferencesAck(sourceNode, frame);
             } else if (frame.type() == FrameType.CHANNEL_CREATE && frame.logicalMessageId() != null) {
                 if (!isCatalogSynchronized(sourceNode)) return;
                 var request = channelCreates.decode(frame.payload());
@@ -259,7 +446,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     logger.debug("Deferred LunaChat message from {} pending catalog synchronization", sourceNode);
                     return;
                 }
-                AcceptedMessage accepted = messages.decode(frame.payload());
+                RoutedMessageCodec.RoutedMessage routed = decodeRoutedMessage(frame.payload());
+                AcceptedMessage accepted = routed.message();
                 if (!frame.logicalMessageId().equals(accepted.messageId()) || !sourceNode.equals(accepted.sourceServerId())) {
                     throw new FrameAuthenticationException("message identity mismatch");
                 }
@@ -268,10 +456,11 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                     sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.ACK, accepted.messageId(),
                             new byte[0], Instant.now().plusSeconds(30));
                 } else if (admission == LogicalAdmission.NEW) {
-                    runtime.authorityGateway().acceptAsync(accepted).whenComplete((admitted, failure) -> {
+                    runtime.authorityGateway().acceptAsync(accepted, routed.sourceLanguage(), routed.translations())
+                            .whenComplete((admitted, failure) -> {
                         if (failure == null && Boolean.TRUE.equals(admitted)
                                 && completeLogical(accepted.messageId(), accepted.expiresAt())) {
-                            enqueueForOtherBackends(sourceNode, accepted);
+                            enqueueForOtherBackends(sourceNode, accepted, routed.sourceLanguage(), routed.translations());
                             sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.ACK, accepted.messageId(),
                                     new byte[0], Instant.now().plusSeconds(30));
                         } else {
@@ -293,7 +482,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                         : outbox.payload(frame.logicalMessageId(), Instant.now()).orElse(null);
                 if (frame.payload().length == 0) {
                     if (proposedPayload == null) return;
-                    AcceptedMessage proposed = messages.decode(proposedPayload);
+                    AcceptedMessage proposed = decodeRoutedMessage(proposedPayload).message();
                     if (proposed.origin().kind() == com.github.ucchyocean.lunachat.api.OriginKind.EXTERNAL
                             || pendingExternal.containsKey(frame.logicalMessageId())) {
                         throw new FrameAuthenticationException("external acknowledgement payload is required");
@@ -305,7 +494,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 if (!frame.logicalMessageId().equals(acknowledged.messageId())) {
                     throw new FrameAuthenticationException("acknowledgement identity mismatch");
                 }
-                if (proposedPayload != null) validateStableIdentity(messages.decode(proposedPayload), acknowledged);
+                if (proposedPayload != null) validateStableIdentity(decodeRoutedMessage(proposedPayload).message(), acknowledged);
                 PendingExternal pending = validateExternalAcknowledgement(acknowledged);
                 if (outbox != null) outbox.acknowledge(frame.logicalMessageId());
                 completeExternalAcknowledgement(pending, acknowledged);
@@ -316,6 +505,496 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             sessions.remove(sourceNode);
             logger.warn("Rejected LunaChat frame from {}: {}", sourceNode, rejected.getMessage());
         }
+    }
+
+    private void handleTranslationRequest(String sourceNode, SecureFrame frame) throws IOException {
+        TranslationRpcCodec.Request request = translationRpc.decodeRequest(frame.payload());
+        VelocityTranslationRuntime requestRuntime = translationRuntime;
+        TranslationRequestKey key = new TranslationRequestKey(sourceNode, frame.sessionId(), frame.logicalMessageId());
+        if (!isCatalogSynchronized(sourceNode)) {
+            rejectTranslationRequest(sourceNode, frame, request, "CATALOG_NOT_SYNCHRONIZED");
+            return;
+        }
+        if (!translationSlots.tryAcquire()) {
+            sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_OVERLOADED);
+            return;
+        }
+        if (!pendingTranslationRequests.add(key)) {
+            translationSlots.release();
+            sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_OVERLOADED);
+            return;
+        }
+
+        LanguageTag target = LanguageTag.parse(request.targetLanguage()).orElse(null);
+        if (request.recipient() != null) {
+            var player = proxy.getPlayer(request.recipient()).orElse(null);
+            if (player == null || !player.isActive() || !sourceNode.equals(currentServerName(player))) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "RECIPIENT_UNAVAILABLE_OR_MOVED");
+                return;
+            }
+            PlayerPreferencesCodec.Preferences preferences = playerPreferenceStore.get(request.recipient());
+            LanguageTag requestedTarget = requestRuntime.resolveAllowedLanguage(target);
+            LanguageTag selectedPreference = preferences.translationLanguage() == null ? null
+                    : requestRuntime.resolveAllowedLanguage(
+                            LanguageTag.parse(preferences.translationLanguage()).orElse(null));
+            // Paper observes the connected client's locale directly and selects
+            // the target for each local recipient. Velocity's effective locale
+            // may still be the proxy fallback during join/transfer, so using it
+            // as a second authority creates false CLOSED results. An explicit
+            // persisted user choice remains authoritative on both sides.
+            if (!preferences.translationEnabled()) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "TRANSLATION_DISABLED");
+                return;
+            }
+            if (requestedTarget == null) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "TARGET_LANGUAGE_NOT_ALLOWED");
+                return;
+            }
+            if (preferences.translationLanguage() != null
+                    && (selectedPreference == null || !sameLanguage(selectedPreference, requestedTarget))) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "EXPLICIT_TARGET_MISMATCH");
+                return;
+            }
+            target = requestedTarget;
+        } else {
+            com.github.ucchyocean.lunachat.api.ChannelId channelId;
+            try { channelId = new com.github.ucchyocean.lunachat.api.ChannelId(request.channelId()); }
+            catch (IllegalArgumentException invalid) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "EXTERNAL_CHANNEL_INVALID");
+                return;
+            }
+            target = requestRuntime.resolveAllowedLanguage(target);
+            if (target == null) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "TARGET_LANGUAGE_NOT_ALLOWED");
+                return;
+            }
+            if (!externalTranslationDemanded(channelId, target)) {
+                rejectTranslationRequest(key, sourceNode, frame, request, "NO_EXTERNAL_TRANSLATION_DEMAND");
+                return;
+            }
+        }
+        if (!requestRuntime.enabled()) {
+            rejectTranslationRequest(key, sourceNode, frame, request, "TRANSLATION_DISABLED");
+            return;
+        }
+        if (request.text().codePointCount(0, request.text().length())
+                > requestRuntime.maximumMessageLength()) {
+            rejectTranslationRequest(key, sourceNode, frame, request, "MESSAGE_TOO_LONG");
+            return;
+        }
+        LanguageTag source = LanguageTag.parse(request.sourceLanguage()).orElseGet(() ->
+                SourceLanguageDetector.detect(request.text()).flatMap(LanguageTag::parse).orElse(null));
+        String sourceFailureReason = source == null ? "SOURCE_LANGUAGE_UNDETECTED" : "SOURCE_LANGUAGE_NOT_ALLOWED";
+        source = requestRuntime.resolveAllowedLanguage(source);
+        if (source == null) {
+            rejectTranslationRequest(key, sourceNode, frame, request, sourceFailureReason);
+            return;
+        }
+        String phrase = translationPhraseStore.find(request.text(), source, target);
+        if (phrase != null) {
+            completeTranslationRequest(key, sourceNode, frame, request,
+                    TranslationResult.translated(phrase), null);
+            return;
+        }
+        LanguageTag resolvedTarget = target;
+        LanguageTag resolvedSource = source;
+        requestRuntime.translate(request.text(), resolvedSource, resolvedTarget)
+                .whenComplete((result, failure) -> {
+                    TranslationResult completed = failure == null && result != null ? result
+                            : TranslationResult.original(request.text(), TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
+                    if (!translationRequestStillValid(sourceNode, request, resolvedTarget, requestRuntime)) {
+                        recordTranslationClosedReason("REQUEST_INVALIDATED");
+                        completed = TranslationResult.original(request.text(), TranslationResult.Status.FALLBACK_CLOSED);
+                    }
+                    completeTranslationRequest(key, sourceNode, frame, request, completed, null, requestRuntime);
+                });
+    }
+
+    private void rejectTranslationRequest(String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, String reason) {
+        recordTranslationClosedReason(reason);
+        sendTranslationResult(sourceNode, frame, request.text(), TranslationResult.Status.FALLBACK_CLOSED);
+    }
+
+    private void rejectTranslationRequest(TranslationRequestKey key, String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, String reason) {
+        recordTranslationClosedReason(reason);
+        completeTranslationRequest(key, sourceNode, frame, request, null,
+                TranslationResult.Status.FALLBACK_CLOSED);
+    }
+
+    private void recordTranslationClosedReason(String reason) {
+        translationClosedReasons.computeIfAbsent(reason, ignored -> new LongAdder()).increment();
+    }
+
+    private void handleTranslationPhraseRequest(String sourceNode, SecureFrame frame) throws IOException {
+        TranslationPhraseCodec.Request request = translationPhrases.decodeRequest(frame.payload());
+        TranslationPhraseCodec.State response;
+        if (!isCatalogSynchronized(sourceNode)) {
+            response = new TranslationPhraseCodec.State("UNAVAILABLE", 0, List.of());
+        } else {
+            try {
+                response = switch (request.action()) {
+                    case LIST -> translationPhraseStore.list(request.offset());
+                    case ADD -> translationPhraseStore.add(request);
+                    case REMOVE -> translationPhraseStore.remove(request);
+                };
+            } catch (IOException unavailable) {
+                logger.warn("Could not persist shared translation phrasebook from node {}: {}",
+                        sourceNode, unavailable.getClass().getSimpleName());
+                response = new TranslationPhraseCodec.State("UNAVAILABLE", 0, List.of());
+            }
+        }
+        sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.TRANSLATION_PHRASE_STATE,
+                frame.logicalMessageId(), translationPhrases.encodeState(response), Instant.now().plusSeconds(15));
+    }
+
+    private boolean translationRequestStillValid(String sourceNode, TranslationRpcCodec.Request request,
+            LanguageTag expectedTarget, VelocityTranslationRuntime requestRuntime) {
+        Session session = sessions.get(sourceNode);
+        if (session == null || !isCatalogSynchronized(sourceNode)) return false;
+        if (request.recipient() == null) {
+            var channelId = new com.github.ucchyocean.lunachat.api.ChannelId(request.channelId());
+            return externalTranslationDemanded(channelId, expectedTarget);
+        }
+        var player = proxy.getPlayer(request.recipient()).orElse(null);
+        if (player == null || !player.isActive() || !sourceNode.equals(currentServerName(player))) return false;
+        PlayerPreferencesCodec.Preferences preferences = playerPreferenceStore.get(request.recipient());
+        if (!preferences.translationEnabled()) return false;
+        LanguageTag allowedTarget = requestRuntime.resolveAllowedLanguage(expectedTarget);
+        if (allowedTarget == null) return false;
+        if (preferences.translationLanguage() == null) return true;
+        LanguageTag selectedPreference = requestRuntime.resolveAllowedLanguage(
+                LanguageTag.parse(preferences.translationLanguage()).orElse(null));
+        return selectedPreference != null && sameLanguage(selectedPreference, allowedTarget);
+    }
+
+    private void completeTranslationRequest(TranslationRequestKey key, String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, TranslationResult result, TranslationResult.Status fallback) {
+        completeTranslationRequest(key, sourceNode, frame, request, result, fallback, translationRuntime);
+    }
+
+    private void completeTranslationRequest(TranslationRequestKey key, String sourceNode, SecureFrame frame,
+            TranslationRpcCodec.Request request, TranslationResult result, TranslationResult.Status fallback,
+            VelocityTranslationRuntime outcomeRuntime) {
+        if (pendingTranslationRequests.remove(key)) translationSlots.release();
+        TranslationResult response = result == null
+                ? TranslationResult.original(request.text(), fallback == null
+                        ? TranslationResult.Status.FALLBACK_CLOSED : fallback) : result;
+        Session current = sessions.get(sourceNode);
+        if (current == null || !current.id().equals(frame.sessionId()) || current.epoch() != frame.epoch()) return;
+        if (outcomeRuntime != null) outcomeRuntime.recordOutcome(response, logger);
+        sendTranslationResult(sourceNode, frame, response.text(), response.status());
+    }
+
+    private void sendTranslationResult(String sourceNode, SecureFrame request, String text,
+            TranslationResult.Status status) {
+        try {
+            sendNow(sourceNode, request.sessionId(), request.epoch(), FrameType.TRANSLATION_RESULT,
+                    request.logicalMessageId(), translationRpc.encodeResult(new TranslationResult(text, status)),
+                    Instant.now().plusSeconds(10));
+        } catch (RuntimeException invalidResult) {
+            logger.warn("Could not encode LunaChat translation response for node {}: {}",
+                    sourceNode, invalidResult.getClass().getSimpleName());
+        }
+    }
+
+    private static String currentServerName(com.velocitypowered.api.proxy.Player player) {
+        return player.getCurrentServer().map(connection -> connection.getServerInfo().getName()).orElse("");
+    }
+
+    private static boolean sameLanguage(LanguageTag first, LanguageTag second) {
+        java.util.Locale a = java.util.Locale.forLanguageTag(first.value());
+        java.util.Locale b = java.util.Locale.forLanguageTag(second.value());
+        return a.getLanguage().equalsIgnoreCase(b.getLanguage())
+                && (a.getScript().isEmpty() || b.getScript().isEmpty()
+                        || a.getScript().equalsIgnoreCase(b.getScript()));
+    }
+
+    private boolean externalTranslationDemanded(com.github.ucchyocean.lunachat.api.ChannelId channel,
+            LanguageTag target) {
+        return runtime.externalTranslationDemandSnapshot().getOrDefault(channel, Set.of()).stream()
+                .map(LanguageTag::parse).flatMap(Optional::stream)
+                .anyMatch(demand -> sameLanguage(demand, target));
+    }
+
+    private void handlePlayerPreferences(String sourceNode, SecureFrame frame) throws IOException {
+        UUID owner;
+        String status;
+        PlayerPreferencesCodec.Preferences value;
+        Set<UUID> pushIds = Set.of();
+        boolean pushUnavailable = false;
+        if (frame.type() == FrameType.PLAYER_PREFERENCES_GET) {
+            owner = playerPreferences.decodeRequest(frame.payload());
+            value = playerPreferenceStore.get(owner);
+            // Preference reads are independent of the channel catalog. The
+            // authenticated session plus the live player-to-node check still
+            // prevents a backend from reading another node's player's data.
+            status = playerIsOnSource(owner, sourceNode) ? "OK" : "REJECTED";
+        } else {
+            PlayerPreferencesCodec.Mutation mutation = playerPreferences.decodeMutation(frame.payload());
+            owner = mutation.owner();
+            value = playerPreferenceStore.get(owner);
+            if (!isCatalogSynchronized(sourceNode)) {
+                status = "UNAVAILABLE";
+            } else if (mutation.kind() != PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE
+                    && !playerIsOnSource(owner, sourceNode)) {
+                status = "REJECTED";
+            } else {
+                try {
+                    if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_TRANSLATION_ENABLE_ALL) {
+                        Set<UUID> onlineOwners = proxy.getAllPlayers().stream()
+                                .map(com.velocitypowered.api.proxy.Player::getUniqueId)
+                                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+                        Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates =
+                                playerPreferenceStore.enableTranslationForAll(onlineOwners);
+                        value = playerPreferenceStore.get(owner);
+                        PreferencePushBatch batch = queuePlayerPreferencesToOnlinePlayers(
+                                onlineStates, frame.logicalMessageId(), Instant.now());
+                        pushIds = batch.ids();
+                        pushUnavailable = batch.unavailable();
+                    } else {
+                        value = playerPreferenceStore.update(mutation);
+                    }
+                    status = "OK";
+                    if (mutation.kind() == PlayerPreferencesCodec.MutationKind.ADMIN_IGNORE) {
+                        PreferencePushBatch batch = queuePlayerPreferencesToOwner(
+                                sourceNode, owner, value, frame.logicalMessageId(), Instant.now());
+                        pushIds = batch.ids();
+                        pushUnavailable = batch.unavailable();
+                    }
+                } catch (IOException unavailable) {
+                    logger.error("LunaChat player preferences could not be persisted; existing state retained", unavailable);
+                    status = "UNAVAILABLE";
+                }
+            }
+        }
+        PlayerPreferencesCodec.State response = new PlayerPreferencesCodec.State(status, value);
+        if ("OK".equals(status) && (!pushIds.isEmpty() || pushUnavailable)) {
+            beginPlayerPreferenceOperation(sourceNode, frame, response, pushIds, pushUnavailable);
+        } else {
+            sendNow(sourceNode, frame.sessionId(), frame.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                    frame.logicalMessageId(), playerPreferences.encodeState(response), Instant.now().plusSeconds(15));
+        }
+    }
+
+    private record PreferencePushBatch(Set<UUID> ids, boolean unavailable) {}
+
+    /** Queues committed snapshots to online owners; successful command results wait for Paper ACKs. */
+    private PreferencePushBatch queuePlayerPreferencesToOnlinePlayers(
+            Map<UUID, PlayerPreferencesCodec.Preferences> onlineStates, UUID operationId, Instant now) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        boolean unavailable = false;
+        if (onlineStates.size() > MAX_PENDING_PREFERENCE_PUSHES) {
+            return new PreferencePushBatch(Set.of(), true);
+        }
+        for (Map.Entry<UUID, PlayerPreferencesCodec.Preferences> entry : onlineStates.entrySet()) {
+            UUID owner = entry.getKey();
+            PlayerPreferencesCodec.Preferences value = entry.getValue();
+            var player = proxy.getPlayer(owner).orElse(null);
+            String node = player == null || !player.isActive() ? null : player.getCurrentServer()
+                    .map(server -> server.getServerInfo().getName()).orElse(null);
+            // A player who disconnected after the durable write reloads the latest state on join.
+            if (node == null) continue;
+            UUID id = queuePlayerPreferencePush(node, operationId, value, now);
+            if (id == null) unavailable = true;
+            else ids.add(id);
+        }
+        return new PreferencePushBatch(Set.copyOf(ids), unavailable);
+    }
+
+    /** Admin-owned ignore updates may target an offline player or a player on another Paper backend. */
+    private PreferencePushBatch queuePlayerPreferencesToOwner(String sourceNode, UUID owner,
+            PlayerPreferencesCodec.Preferences value, UUID operationId, Instant now) {
+        var player = proxy.getPlayer(owner).orElse(null);
+        String node = player == null ? null : player.getCurrentServer()
+                .map(server -> server.getServerInfo().getName()).orElse(null);
+        if (node == null || node.equals(sourceNode)) return new PreferencePushBatch(Set.of(), false);
+        UUID id = queuePlayerPreferencePush(node, operationId, value, now);
+        return id == null ? new PreferencePushBatch(Set.of(), true)
+                : new PreferencePushBatch(Set.of(id), false);
+    }
+
+    private synchronized UUID queuePlayerPreferencePush(String node, UUID operationId,
+            PlayerPreferencesCodec.Preferences value, Instant now) {
+        if (node == null || node.isBlank() || operationId == null) return null;
+        PreferencePushKey key = new PreferencePushKey(node, value.owner());
+        UUID currentId = activePreferencePushes.get(key);
+        if (pendingPreferencePushes.size() >= MAX_PENDING_PREFERENCE_PUSHES && currentId == null) return null;
+        UUID id = UUID.randomUUID();
+        UUID supersededId = activePreferencePushes.put(key, id);
+        if (supersededId != null) {
+            PendingPreferencePush superseded = pendingPreferencePushes.remove(supersededId);
+            if (superseded != null) {
+                PendingPreferenceOperation oldOperation = pendingPreferenceOperations.get(superseded.operationId);
+                if (oldOperation != null) {
+                    oldOperation.failed = true;
+                    oldOperation.awaiting.remove(supersededId);
+                    if (oldOperation.awaiting.isEmpty()) finishPlayerPreferenceOperation(oldOperation, true, now);
+                }
+            }
+        }
+        Instant expires = now.plus(PREFERENCE_PUSH_TIMEOUT);
+        pendingPreferencePushes.put(id, new PendingPreferencePush(id, operationId, ++preferencePushOrder, key, value,
+                expires, now));
+        return id;
+    }
+
+    private synchronized void beginPlayerPreferenceOperation(String sourceNode, SecureFrame request,
+            PlayerPreferencesCodec.State response, Set<UUID> pushIds, boolean unavailable) {
+        Instant now = Instant.now();
+        if (pendingPreferenceOperations.size() >= MAX_PENDING_PREFERENCE_OPERATIONS) {
+            pushIds.forEach(this::removePlayerPreferencePush);
+            sendNow(sourceNode, request.sessionId(), request.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                    request.logicalMessageId(), playerPreferences.encodeState(new PlayerPreferencesCodec.State(
+                            "PARTIAL", response.preferences())), now.plusSeconds(15));
+            return;
+        }
+        PendingPreferenceOperation operation = new PendingPreferenceOperation(sourceNode, request,
+                response, pushIds, now.plus(PREFERENCE_PUSH_TIMEOUT), unavailable);
+        pendingPreferenceOperations.put(request.logicalMessageId(), operation);
+        for (UUID pushId : pushIds) {
+            PendingPreferencePush push = pendingPreferencePushes.get(pushId);
+            if (push != null) attemptPlayerPreferencePush(push, now);
+        }
+        if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, operation.failed, now);
+    }
+
+    private synchronized void handlePlayerPreferencesAck(String sourceNode, SecureFrame frame)
+            throws FrameAuthenticationException {
+        PendingPreferencePush push = pendingPreferencePushes.get(frame.logicalMessageId());
+        if (push == null) return;
+        // A player may have moved while a retry was in flight; that old backend's
+        // ACK is stale and must not tear down an otherwise valid session.
+        if (!push.key.node().equals(sourceNode)) return;
+        String status = new String(frame.payload(), StandardCharsets.UTF_8);
+        if ("RETRY".equals(status)) {
+            push.nextAttempt = Instant.now();
+            return;
+        }
+        if (!"APPLIED".equals(status)) {
+            throw new FrameAuthenticationException("invalid player preference acknowledgement status");
+        }
+        if (!pendingPreferencePushes.containsKey(push.id)) return;
+        removePlayerPreferencePush(push.id);
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.awaiting.remove(push.id);
+            if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, operation.failed, Instant.now());
+        }
+    }
+
+    private synchronized void processPlayerPreferencePushes(Instant now) {
+        for (PendingPreferenceOperation operation : new ArrayList<>(pendingPreferenceOperations.values())) {
+            if (!operation.expires.isAfter(now)) finishPlayerPreferenceOperation(operation, true, now);
+        }
+        for (PendingPreferencePush push : new ArrayList<>(pendingPreferencePushes.values())) {
+            if (!pendingPreferencePushes.containsKey(push.id)) continue;
+            if (!push.expires.isAfter(now)) continue;
+            var owner = proxy.getPlayer(push.key.owner()).orElse(null);
+            if (owner == null || !owner.isActive()) {
+                completePlayerPreferencePush(push, now);
+                continue;
+            }
+            String currentNode = owner.getCurrentServer()
+                    .map(server -> server.getServerInfo().getName()).orElse(null);
+            if (currentNode == null) continue;
+            if (!currentNode.equals(push.key.node())) {
+                PreferencePushKey nextKey = new PreferencePushKey(currentNode, push.key.owner());
+                PlayerPreferencesCodec.Preferences latest = playerPreferenceStore.get(push.key.owner());
+                UUID supersededId = activePreferencePushes.get(nextKey);
+                PendingPreferencePush superseded = supersededId == null || supersededId.equals(push.id)
+                        ? null : pendingPreferencePushes.get(supersededId);
+                if (superseded != null) {
+                    // The destination may already have a push from a newer
+                    // preference mutation. Keep the newer operation's ID and
+                    // ACK contract, but refresh its payload from the durable
+                    // authority store so it cannot deliver a stale snapshot.
+                    if (superseded.order > push.order) {
+                        refreshPlayerPreferencePush(superseded, latest);
+                        retirePlayerPreferencePush(push, now);
+                        continue;
+                    }
+                    retirePlayerPreferencePush(superseded, now);
+                } else if (supersededId != null && !supersededId.equals(push.id)) {
+                    // Repair an orphaned key defensively before rehoming.
+                    activePreferencePushes.remove(nextKey, supersededId);
+                }
+                activePreferencePushes.remove(push.key, push.id);
+                push.key = nextKey;
+                refreshPlayerPreferencePush(push, latest);
+                activePreferencePushes.put(nextKey, push.id);
+                push.nextAttempt = now;
+            }
+            if (!push.nextAttempt.isAfter(now)) attemptPlayerPreferencePush(push, now);
+        }
+    }
+
+    private void attemptPlayerPreferencePush(PendingPreferencePush push, Instant now) {
+        Session session = sessions.get(push.key.node());
+        if (session != null && isCatalogSynchronized(push.key.node())) {
+            PlayerPreferencesCodec.State state = new PlayerPreferencesCodec.State("OK", push.preferences);
+            if (!sendNow(push.key.node(), session.id(), session.epoch(), FrameType.PLAYER_PREFERENCES_STATE,
+                    push.id, playerPreferences.encodeState(state), push.expires)) {
+                logger.debug("Player-preference snapshot send deferred: node={}, owner={}",
+                        push.key.node(), push.key.owner());
+            }
+            push.attempts++;
+        }
+        push.nextAttempt = now.plus(PREFERENCE_PUSH_RETRY);
+    }
+
+    private synchronized void finishPlayerPreferenceOperation(PendingPreferenceOperation operation,
+            boolean unavailable, Instant now) {
+        if (!pendingPreferenceOperations.remove(operation.requestId, operation)) return;
+        for (UUID pushId : new ArrayList<>(operation.awaiting)) removePlayerPreferencePush(pushId);
+        String status = unavailable ? "PARTIAL" : operation.response.status();
+        PlayerPreferencesCodec.State response = new PlayerPreferencesCodec.State(status,
+                operation.response.preferences());
+        sendNow(operation.sourceNode, operation.sessionId, operation.epoch, FrameType.PLAYER_PREFERENCES_STATE,
+                operation.requestId, playerPreferences.encodeState(response), now.plusSeconds(15));
+    }
+
+    private synchronized void removePlayerPreferencePush(UUID id) {
+        PendingPreferencePush removed = pendingPreferencePushes.remove(id);
+        if (removed != null) activePreferencePushes.remove(removed.key, id);
+    }
+
+    /** Retires a superseded push without letting its operation report success. */
+    private synchronized void retirePlayerPreferencePush(PendingPreferencePush push, Instant now) {
+        if (!pendingPreferencePushes.containsKey(push.id)) return;
+        removePlayerPreferencePush(push.id);
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.failed = true;
+            operation.awaiting.remove(push.id);
+            if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, true, now);
+        }
+    }
+
+    private void refreshPlayerPreferencePush(PendingPreferencePush push,
+            PlayerPreferencesCodec.Preferences latest) {
+        push.preferences = latest;
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.response = new PlayerPreferencesCodec.State(operation.response.status(), latest);
+        }
+    }
+
+    private synchronized void completePlayerPreferencePush(PendingPreferencePush push, Instant now) {
+        if (pendingPreferencePushes.remove(push.id) == null) return;
+        activePreferencePushes.remove(push.key, push.id);
+        PendingPreferenceOperation operation = pendingPreferenceOperations.get(push.operationId);
+        if (operation != null) {
+            operation.awaiting.remove(push.id);
+            if (operation.awaiting.isEmpty()) finishPlayerPreferenceOperation(operation, operation.failed, now);
+        }
+    }
+
+    private boolean playerIsOnSource(UUID owner, String sourceNode) {
+        var player = proxy.getPlayer(owner).orElse(null);
+        return player != null && player.isActive() && player.getCurrentServer()
+                .map(server -> server.getServerInfo().getName().equals(sourceNode)).orElse(false);
     }
 
     private void handlePrivateRequest(ServerConnection source, SecureFrame frame) throws IOException, FrameAuthenticationException {
@@ -347,6 +1026,13 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         if (current.isEmpty()) { sendPrivateResult(sourceNode, frame, "NOT_FOUND", null, "", null); return; }
         String targetNode = current.get().getServerInfo().getName();
         if (!isCatalogSynchronized(targetNode)) { sendPrivateResult(sourceNode, frame, "BACKEND_UNAVAILABLE", null, "", null); return; }
+        if (request.content().isEmpty()) {
+            // `/tell <player>` opens the reply target without sending an empty chat message.
+            sendPrivateResult(sourceNode, frame, "READY", target.getUniqueId(), target.getUsername(), null);
+            logger.debug("PM conversation opened: requestId={}, sourceNode={}, targetNode={}",
+                    frame.logicalMessageId(), sourceNode, targetNode);
+            return;
+        }
         privatePending.put(frame.logicalMessageId(), new PendingPrivate(sourceNode, targetNode, target.getUniqueId(), frame.expiresAt(), 0));
         privateRequests.put(frame.logicalMessageId(), request); privateFrames.put(frame.logicalMessageId(), frame);
         logger.debug("PM delivery queued: requestId={}, sourceNode={}, targetNode={}", frame.logicalMessageId(),
@@ -357,7 +1043,8 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private void sendPrivateDelivery(UUID id, SecureFrame requestFrame, PrivateMessageCodec.Request request, UUID target, String targetName, String node) {
         Session session = sessions.get(node); if (session == null) return;
         sendNow(node, session.id(), session.epoch(), FrameType.PRIVATE_DELIVERY, id,
-                privateMessages.encode(new PrivateMessageCodec.Delivery(request.sender(), request.senderName(), target, targetName, request.content())), requestFrame.expiresAt());
+                privateMessages.encode(new PrivateMessageCodec.Delivery(request.sender(), request.senderName(), target,
+                        targetName, request.content(), request.sourceLanguage())), requestFrame.expiresAt());
     }
 
     private void handlePrivateAck(String targetNode, SecureFrame frame) throws IOException, FrameAuthenticationException {
@@ -382,24 +1069,40 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     private synchronized CompletableFuture<AcceptedMessage> commitExternal(AcceptedMessage message) {
+        return commitExternal(message, "");
+    }
+
+    private synchronized CompletableFuture<AcceptedMessage> commitExternal(AcceptedMessage message, String sourceLanguage) {
         AcceptedMessage canonical = messages.canonicalize(message);
         CompletableFuture<AcceptedMessage> completion = new CompletableFuture<>();
         PendingExternal pending = new PendingExternal(canonical, completion);
         pendingExternal.put(canonical.messageId(), pending);
         int committed = 0;
         Instant now = Instant.now();
-        for (Map.Entry<String, ReliableOutbox> entry : outboxes.entrySet()) {
-            if (isCatalogSynchronized(entry.getKey())
-                    && entry.getValue().offer(canonical.messageId(), messages.encode(canonical), canonical.expiresAt(), now)) committed++;
+        boolean hasSynchronizedBackend = outboxes.keySet().stream().anyMatch(this::isCatalogSynchronized);
+        if (hasSynchronizedBackend) {
+            byte[] payload = encodeRoutedMessage(canonical, sourceLanguage);
+            List<String> rejectedBackends = new ArrayList<>();
+            for (Map.Entry<String, ReliableOutbox> entry : outboxes.entrySet()) {
+                // Include cold backends in bounded coverage; tick() waits for
+                // their session/catalog handshake before attempting delivery.
+                if (entry.getValue().offer(canonical.messageId(), payload, canonical.expiresAt(), now)) {
+                    committed++;
+                } else {
+                    rejectedBackends.add(entry.getKey());
+                }
+            }
+            if (!rejectedBackends.isEmpty()) {
+                logger.warn("External message {} admitted with partial backend coverage ({}/{}); rejected backends={}",
+                        canonical.messageId(), committed, outboxes.size(), rejectedBackends.stream().sorted().toList());
+            }
         }
+        if (!hasSynchronizedBackend) logger.debug(
+                "External message {} unavailable because no backend is synchronized: {}",
+                canonical.messageId(), outboxes.keySet().stream().sorted().toList());
         if (committed == 0) {
             pendingExternal.remove(canonical.messageId(), pending);
             completion.complete(null);
-        } else {
-            if (committed < outboxes.size()) {
-                logger.warn("External message {} admitted with partial backend coverage ({}/{})",
-                        canonical.messageId(), committed, outboxes.size());
-            }
         }
         return completion;
     }
@@ -432,20 +1135,40 @@ final class VelocityNetworkAuthority implements AutoCloseable {
         }
     }
 
-    private void enqueueForOtherBackends(String sourceNode, AcceptedMessage message) {
+    private void enqueueForOtherBackends(String sourceNode, AcceptedMessage message, String sourceLanguage,
+            Map<String, String> translations) {
         AcceptedMessage canonical = messages.canonicalize(message);
-        byte[] payload = messages.encode(canonical);
+        byte[] payload = encodeRoutedMessage(canonical, sourceLanguage, translations);
         Instant now = Instant.now();
         outboxes.forEach((node, outbox) -> {
-            if (!node.equals(sourceNode) && isCatalogSynchronized(node)
-                    && !outbox.offer(canonical.messageId(), payload, canonical.expiresAt(), now)) {
+            if (!node.equals(sourceNode) && !outbox.offer(canonical.messageId(), payload, canonical.expiresAt(), now)) {
                 logger.warn("Network outbox for {} rejected logical message {}", node, canonical.messageId());
             }
         });
     }
 
+    private RoutedMessageCodec.RoutedMessage decodeRoutedMessage(byte[] payload) throws IOException {
+        if (protocolVersion < 9) return new RoutedMessageCodec.RoutedMessage(messages.decode(payload), "");
+        return routedMessages.decode(payload);
+    }
+
+    private byte[] encodeRoutedMessage(AcceptedMessage message, String sourceLanguage) {
+        return encodeRoutedMessage(message, sourceLanguage, Map.of());
+    }
+
+    private byte[] encodeRoutedMessage(AcceptedMessage message, String sourceLanguage,
+            Map<String, String> translations) {
+        if (protocolVersion < 9) return messages.encode(message);
+        RoutedMessageCodec.RoutedMessage routed = new RoutedMessageCodec.RoutedMessage(
+                message, sourceLanguage, translations);
+        return protocolVersion < 14 ? routedMessages.encodeLegacy(routed) : routedMessages.encode(routed);
+    }
+
     void tick() {
-        Instant now = Instant.now();
+        tick(Instant.now());
+    }
+
+    void tick(Instant now) {
         java.util.Set<String> activeNodes = proxy.getAllServers().stream()
                 .map(server -> server.getServerInfo().getName()).collect(java.util.stream.Collectors.toUnmodifiableSet());
         activeNodes.forEach(node -> outboxes.computeIfAbsent(node,
@@ -472,6 +1195,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
             inboundPending.values().removeIf(expiry -> !expiry.isAfter(now));
         }
         processPrivatePending(now);
+        processPlayerPreferencePushes(now);
         outboxes.forEach((node, outbox) -> {
             Session session = sessions.get(node);
             if (session == null) return;
@@ -527,7 +1251,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     void publishPresence(PresenceCodec.Event event) {
-        // JOIN/QUIT is intentionally Paper-local. Keep the Wire 8 PRESENCE
+        // JOIN/QUIT is intentionally Paper-local. Keep the Wire 9 PRESENCE
         // snapshot for tab completion, but never enqueue a network event that
         // could turn a backend switch into a cross-server MOVE notification.
         logger.debug("Ignored network presence publication: kind={}, player={}", event.kind(), event.player());
@@ -547,12 +1271,24 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     private void sendPlayerDirectoryUpdate(PresenceCodec.Event update) {
         if (protocolVersion < 8) return;
         byte[] payload = presences.encode(update);
-        // Do not replay stale deltas after reconnect. The periodic full snapshot
-        // repairs failed sends, and only synchronized Wire 8 edges ignore rendering.
+        Instant now = Instant.now();
         sessions.forEach((node, session) -> {
             if (isCatalogSynchronized(node)) {
-                sendNow(node, session.id(), session.epoch(), FrameType.PRESENCE, update.eventId(),
-                        payload, Instant.now().plusSeconds(10));
+                ReliableOutbox outbox = presenceOutboxes.computeIfAbsent(node,
+                        ignored -> new ReliableOutbox(pendingCapacity, 8, Duration.ofSeconds(1)));
+                if (!outbox.offer(update.eventId(), payload, now.plusSeconds(10), now)) {
+                    logger.warn("LunaChat presence outbox full; requesting a full player snapshot: node={}, player={}, kind={}",
+                            node, update.player(), update.kind());
+                    // A dropped QUIT could leave an offline name in Paper's
+                    // tell suggestions. Force the existing catalog-ACK/full-
+                    // snapshot flow to replace the directory from Velocity.
+                    if (presenceResyncPending.add(node)) sendState(node);
+                    return;
+                }
+                // Send the first attempt immediately; tick() retries until ACK.
+                for (ReliableOutbox.Attempt attempt : outbox.pollDue(now, 32)) {
+                    sendPresenceAttempt(node, session, attempt);
+                }
             }
         });
     }
@@ -613,14 +1349,44 @@ final class VelocityNetworkAuthority implements AutoCloseable {
 
     private void sendState(String node) {
         Session session = sessions.get(node);
-        if (session != null) sendNow(node, session.id(), session.epoch(), FrameType.STATE, null,
-                channelStates.encode(memberships.snapshot()), Instant.now().plusSeconds(30));
+        if (session != null) {
+            UUID logicalId = presenceResyncPending.contains(node)
+                    ? NetworkProtocol.PRESENCE_RESYNC_STATE_MARKER : null;
+            sendNow(node, session.id(), session.epoch(), FrameType.STATE, logicalId,
+                    channelStates.encode(memberships.snapshot()), Instant.now().plusSeconds(30));
+            sendExternalTranslationDemandState(node);
+        }
+    }
+
+    private synchronized void publishExternalTranslationDemandSnapshot(
+            Map<com.github.ucchyocean.lunachat.api.ChannelId, Set<String>> demands) {
+        if (protocolVersion < 15) return;
+        for (String node : sessions.keySet()) sendExternalTranslationDemandState(node, demands);
+    }
+
+    private void sendExternalTranslationDemandState(String node) {
+        sendExternalTranslationDemandState(node, runtime.externalTranslationDemandSnapshot());
+    }
+
+    private void sendExternalTranslationDemandState(String node,
+            Map<com.github.ucchyocean.lunachat.api.ChannelId, Set<String>> demands) {
+        if (protocolVersion < 15) return;
+        Session session = sessions.get(node);
+        if (session != null) sendNow(node, session.id(), session.epoch(), FrameType.EXTERNAL_TRANSLATION_DEMAND,
+                null, externalTranslationDemands.encode(demands), Instant.now().plusSeconds(30));
     }
 
     private void sendAttempt(String node, Session session, ReliableOutbox.Attempt attempt) {
-                SecureFrame frame = new SecureFrame(protocolVersion, session.id(), session.epoch(), attempt.sequence(), attempt.frameId(),
+        SecureFrame frame = new SecureFrame(protocolVersion, session.id(), session.epoch(), attempt.sequence(), attempt.frameId(),
                 attempt.logicalMessageId(), FrameType.MESSAGE, Instant.now(), attempt.expiresAt(), attempt.payload());
-        proxy.getServer(node).ifPresent(server -> server.sendPluginMessage(channel, secure.encode(frame)));
+        boolean sent = proxy.getServer(node).map(server -> server.sendPluginMessage(channel, secure.encode(frame)))
+                .orElse(false);
+        if (!sent) {
+            ReliableOutbox outbox = outboxes.get(node);
+            if (outbox != null) outbox.rescheduleUnsent(attempt, Instant.now().plusSeconds(1));
+            logger.debug("Message dispatch deferred because Velocity could not send the plugin message: node={}, logicalId={}",
+                    node, attempt.logicalMessageId());
+        }
     }
 
     private void sendPresenceAttempt(String node, Session session, ReliableOutbox.Attempt attempt) {
@@ -629,21 +1395,43 @@ final class VelocityNetworkAuthority implements AutoCloseable {
                 attempt.expiresAt(), attempt.payload());
         logger.debug("Dispatching presence frame to node {}: frameId={}, logicalId={}, attempt={}",
                 node, attempt.frameId(), attempt.logicalMessageId(), attempt.attempt());
-        proxy.getServer(node).ifPresent(server -> server.sendPluginMessage(channel, secure.encode(frame)));
+        boolean sent = proxy.getServer(node).map(server -> server.sendPluginMessage(channel, secure.encode(frame)))
+                .orElse(false);
+        if (!sent) {
+            ReliableOutbox outbox = presenceOutboxes.get(node);
+            if (outbox != null) outbox.rescheduleUnsent(attempt, Instant.now().plusSeconds(1));
+            logger.debug("Presence dispatch deferred because Velocity could not send the plugin message: node={}, eventId={}",
+                    node, attempt.logicalMessageId());
+        }
     }
 
-    private void sendNow(String node, UUID sessionId, long epoch, FrameType type, UUID logicalId,
+    private boolean sendNow(String node, UUID sessionId, long epoch, FrameType type, UUID logicalId,
             byte[] payload, Instant expiresAt) {
         SecureFrame frame = new SecureFrame(protocolVersion, sessionId, epoch, sequence.incrementAndGet(), UUID.randomUUID(),
                 logicalId, type, Instant.now(), expiresAt, payload);
-        proxy.getServer(node).ifPresent(server -> server.sendPluginMessage(channel, secure.encode(frame)));
+        var server = proxy.getServer(node).orElse(null);
+        return server != null && server.sendPluginMessage(channel, secure.encode(frame));
     }
 
     @Override public void close() {
+        if (externalTranslationDemandSubscription != null) {
+            try { externalTranslationDemandSubscription.close(); }
+            catch (Exception ignored) { }
+            externalTranslationDemandSubscription = null;
+        }
         sessions.clear();
         presenceOutboxes.clear();
+        presenceResyncPending.clear();
         pendingExternal.values().forEach(pending -> pending.completion().complete(null));
         pendingExternal.clear();
+        synchronized (this) {
+            pendingPreferencePushes.clear();
+            activePreferencePushes.clear();
+            pendingPreferenceOperations.clear();
+        }
         runtime.close();
+        VelocityTranslationRuntime translation = translationRuntime;
+        translationRuntime = VelocityTranslationRuntime.disabled();
+        if (translation != null) translation.close();
     }
 }

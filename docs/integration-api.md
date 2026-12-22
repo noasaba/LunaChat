@@ -4,7 +4,7 @@
 
 Standalone uses `LunaBridge-Paper -> Bukkit ServicesManager -> LunaChat-Paper`.
 Network mode uses `LunaBridge-Velocity -> LunaChatApiProvider -> LunaChat-Velocity`
-and authenticated `lunachat:network_v6` frames between Velocity and every Paper.
+and authenticated `lunachat:network_v17` frames between Velocity and every Paper.
 A Paper configured as `network_edge` deliberately lacks observe/publish
 capabilities, so a standalone bridge cannot start there.
 
@@ -34,6 +34,19 @@ The provider identity is the idempotency key. A duplicate returns the first
 logical UUID and never renders or notifies again. External origin metadata is
 preserved across Paper and Velocity; a bridge must relay only `MINECRAFT`
 origins to avoid Discord loops.
+
+`observeAcceptedMessageContexts` is an additive observer for language-aware
+bridges. It provides the accepted message together with the original source
+language and immutable target-language variants. Wire 14 introduced carrying
+these variants from Paper to the Velocity authority; older accepted-message
+observers continue to receive the same message without needing to understand them.
+
+API 1.4 adds `updateExternalTranslationDemand(integrationId, targetsByChannel)`.
+Bridge consumers declare target languages for their mapped stable channel IDs.
+LunaChat sends the aggregated demand to Paper over authenticated wire 17. The
+map is replaced per integration ID; sending an empty map removes that
+integration's demand. Older integrations can keep relaying accepted messages
+without supplying this optional signal.
 
 ## Discovery and lifecycle
 
@@ -74,6 +87,20 @@ api.messages().publishExternal(request).thenAccept(result -> {
 });
 ```
 
+Integrations that have no authoritative locale can reuse the API's local,
+best-effort detector before publishing. It currently recognizes common English
+and Japanese chat and returns empty for unsupported or ambiguous text; it does
+not call Gemini or another provider:
+
+```java
+String sourceLanguage = SourceLanguageDetector.detect(content).orElse("");
+api.messages().publishExternal(request, sourceLanguage);
+```
+
+An empty result preserves the existing untranslated behavior. Players' future
+Minecraft-side message flows can call this same function rather than
+reimplementing language detection in each adapter.
+
 Close every `Subscription` during consumer disable. Never wait synchronously on
 the returned stage from a Paper main thread or Velocity event thread.
 
@@ -101,15 +128,26 @@ LunaBridge in a network topology must run on Velocity and keep its Discord
 mapping there, keyed by the authority ChannelId. LunaChat has no Discord/JDA
 dependency and Paper-side mappings are not consulted in network mode.
 
-## Explicit initial limitations
+## Current network semantics and limitations
 
-Wire v6 routes accepted channel messages and external publishes. Existing
-network-wide membership, invite, mute/ban mutation, and cross-backend `/tell`
-and `/r` state have not yet been moved from the legacy Bungee implementation
-into the Velocity authority. Those operations remain backend-local and must not
-be advertised as globally committed while the authority is unavailable.
-Offline private messages are unsupported; no offline queue is created. In
-network mode, `/tell` and `/reply` remain Paper-local because personal channels
-are deliberately excluded from the canonical channel catalog. The command
-reports this limitation instead of claiming cross-server delivery. Use a shared
-public channel for cross-server communication.
+Wire 16 routes accepted channel messages, external publishes, channel
+membership changes, and per-player private messages through the Velocity
+authority. Membership and channel join/policy state are persisted by Velocity
+before a successful result is returned, then synchronized to the Paper edges.
+Channel-specific moderator, ban, and mute policy is also authority-owned;
+Paper-side policy commands direct operators to the proxy authority rather than
+claiming a local change succeeded. Personal ignore and translation preferences
+are a separate UUID-keyed Velocity store with acknowledged Paper application.
+
+Online `/tell` and `/reply` work across Paper backends. Velocity resolves the
+currently online, visible player and routes by UUID; the sender receives
+success only after the target Paper confirms rendering. Offline private
+messages and offline queues are unsupported. Reply targets are session state
+and are cleared on logout or restart. Private messages are deliberately
+excluded from the `AcceptedMessage` stream observed by LunaBridge, preventing
+them from being relayed as public channel messages. Network operations fail
+closed when the authority or target backend is unavailable.
+
+These code paths have unit/protocol coverage, but their multi-process behavior
+still requires the disposable Velocity + two-Paper E2E gate described in
+`integration-tests/README.md`; do not infer that gate passed from unit tests.

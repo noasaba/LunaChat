@@ -6,6 +6,7 @@
 package com.github.ucchyocean.lc3.command;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.logging.Level;
 
@@ -20,7 +21,8 @@ import com.github.ucchyocean.lc3.util.PlayerVisibility;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMemberOther;
-import com.github.ucchyocean.lunachat.core.network.PrivateMessageCodec;
+import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
+import com.github.ucchyocean.lunachat.core.translation.SourceLanguageOverride;
 
 import net.md_5.bungee.api.chat.BaseComponent;
 
@@ -29,6 +31,25 @@ import net.md_5.bungee.api.chat.BaseComponent;
  * @author ucchy
  */
 public class LunaChatMessageCommand {
+
+    record PreparedPrivateMessage(String body, String explicitSourceLanguage) {
+        String sourceLanguageOr(String fallbackSourceLanguage) {
+            return SourceLanguageOverride.preferExplicitSource(explicitSourceLanguage, fallbackSourceLanguage);
+        }
+    }
+
+    PreparedPrivateMessage preparePrivateMessage(String message) {
+        return preparePrivateMessage(message, List.of(
+                LanguageTag.of("en"), LanguageTag.of("ja"), LanguageTag.of("ko"),
+                LanguageTag.of("zh-Hans"), LanguageTag.of("zh-Hant")));
+    }
+
+    PreparedPrivateMessage preparePrivateMessage(String message, Collection<LanguageTag> allowedLanguages) {
+        String body = message == null ? "" : message.trim();
+        return SourceLanguageOverride.parse(body, allowedLanguages)
+                .map(parsed -> new PreparedPrivateMessage(parsed.text(), parsed.sourceLanguage().value()))
+                .orElseGet(() -> new PreparedPrivateMessage(body, ""));
+    }
 
     /**
      * コマンドを実行したときに呼び出されるメソッド
@@ -88,18 +109,32 @@ public class LunaChatMessageCommand {
     }
 
     private void sendTellMessageInternal(ChannelMember inviter, String invitedName, String message) {
+        PreparedPrivateMessage prepared = preparePrivateMessage(message,
+                LunaChat.getConfig().getTranslationAllowedLanguages());
+        String body = prepared.body();
 
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole()) && inviter instanceof ChannelMemberBukkit bukkit
                 && bukkit.getPlayer() != null) {
-            String body = message == null ? "" : message.trim();
-            if (body.isEmpty()) { inviter.sendMessage(Messages.errmsgCommand()); return; }
             com.github.ucchyocean.lc3.LunaChatBukkit paper = (com.github.ucchyocean.lc3.LunaChatBukkit)LunaChat.getPlugin();
+            String sourceLanguage = prepared.sourceLanguageOr(
+                    paper.getIntegrationService().playerLanguage(bukkit.getPlayer()));
+            sourceLanguage = com.github.ucchyocean.lc3.integration.SourceLanguageSelection.resolve(
+                    prepared.explicitSourceLanguage(), body, sourceLanguage,
+                    LunaChat.getConfig().getTranslationAllowedLanguages());
             paper.getIntegrationService().requestPrivate(bukkit.getPlayer().getUniqueId(),
-                    inviter.getName(), invitedName, body).whenComplete((result, error) ->
+                    inviter.getName(), invitedName, body, sourceLanguage).whenComplete((result, error) ->
                 org.bukkit.Bukkit.getScheduler().runTask(paper, () -> {
                     paper.getLogger().fine("PM request completed: status=" + (error == null && result != null ? result.status() : "ERROR"));
                     if (error != null || result == null) {
                         inviter.sendMessage("LunaChat private message authority is unavailable.");
+                        return;
+                    }
+                    if ("READY".equals(result.status())) {
+                        if (result.target() == null || result.targetName() == null || result.targetName().isBlank()) {
+                            inviter.sendMessage("LunaChat private message authority returned an invalid conversation target.");
+                            return;
+                        }
+                        DataMaps.rememberPrivateReplyTarget(bukkit.getPlayer().getUniqueId(), result.target(), result.targetName());
                         return;
                     }
                     if (!"DELIVERED".equals(result.status())) {
@@ -113,14 +148,9 @@ public class LunaChatMessageCommand {
             return;
         }
 
-        if ( !PlayerNameValidator.isValidName(invitedName,
-                LunaChat.getConfig().getMaxPlayerNameLength()) ) {
-            inviter.sendMessage(Messages.errmsgNotfoundPlayer(invitedName));
-            return;
-        }
-
         // 招待相手が存在するかどうかを確認する
-        ChannelMember invited = ChannelMember.getChannelMember(invitedName);
+        ChannelMember invited = PlayerNameValidator.isValidUuidReference(invitedName)
+                ? null : ChannelMember.getChannelMember(invitedName);
         if ( invited == null || !invited.isOnline()
                 || !PlayerVisibility.isVisibleTo(inviter, invited) ) {
             inviter.sendMessage(Messages.errmsgNotfoundPlayer(invitedName));
@@ -158,8 +188,20 @@ public class LunaChatMessageCommand {
         }
 
         // メッセージがあるなら送信する
-        if ( message.trim().length() > 0 ) {
-            channel.chat(inviter, message);
+        if (!body.isEmpty()) {
+            Channel targetChannel = channel;
+            Runnable send = () -> targetChannel.chat(inviter, body);
+            if (!prepared.explicitSourceLanguage().isBlank()) {
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                        com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+                if (integration != null) {
+                    integration.withSourceLocale(prepared.explicitSourceLanguage(), send);
+                } else {
+                    send.run();
+                }
+            } else {
+                send.run();
+            }
         }
 
         // 送信履歴を残す
@@ -173,6 +215,7 @@ public class LunaChatMessageCommand {
 
     static void sendNetworkTellFailure(ChannelMember sender, String targetName, String status) {
         switch (status) {
+            case "MUTED" -> { /* The speech listener already notified the sender. */ }
             case "NOT_FOUND" -> sender.sendMessage(Messages.errmsgNotfoundPlayer(targetName));
             case "SELF" -> sender.sendMessage(Messages.errmsgCannotSendPMSelf());
             case "TIMEOUT" -> sender.sendMessage("LunaChat private message delivery timed out; please try again.");
@@ -221,19 +264,24 @@ public class LunaChatMessageCommand {
      * @return プレイヤー名リスト
      */
     private List<String> getListPlayerNames(ChannelMember sender, String pre) {
-        String prefix = pre.toLowerCase();
-        List<String> items = new ArrayList<String>();
+        String prefix = pre.toLowerCase(java.util.Locale.ROOT);
+        List<String> candidates;
         if ("network_edge".equals(LunaChat.getConfig().getIntegrationRole())) {
             com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
                     com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
-            if (integration != null) items.addAll(integration.visibleNetworkPlayerNames(sender, prefix));
-            return items;
+            candidates = integration == null
+                    ? java.util.List.of() : integration.visibleNetworkPlayerNames(sender, prefix);
+        } else {
+            candidates = PlayerVisibility.getVisibleOnlinePlayerNames(sender);
         }
-        for ( String pname : PlayerVisibility.getVisibleOnlinePlayerNames(sender) ) {
-            if ( pname.toLowerCase().startsWith(prefix) ) {
-                items.add(pname);
-            }
-        }
-        return items;
+        return filterPlayerNameCandidates(sender.getName(), prefix, candidates);
+    }
+
+    static List<String> filterPlayerNameCandidates(String senderName, String prefix, List<String> candidates) {
+        String needle = prefix == null ? "" : prefix.toLowerCase(java.util.Locale.ROOT);
+        return candidates.stream()
+                .filter(name -> name != null && (senderName == null || !name.equalsIgnoreCase(senderName)))
+                .filter(name -> name.toLowerCase(java.util.Locale.ROOT).startsWith(needle))
+                .toList();
     }
 }

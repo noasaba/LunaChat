@@ -35,4 +35,10 @@ final class NetworkPlayerDirectory {
                 .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(needle))
                 .toList();
     }
+
+    synchronized UUID idForName(String name, boolean synchronizedWithAuthority) {
+        if (!synchronizedWithAuthority || name == null) return null;
+        return players.entrySet().stream().filter(entry -> entry.getValue().equalsIgnoreCase(name))
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+    }
 }

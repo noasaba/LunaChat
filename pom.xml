@@ -5,11 +5,23 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.github.ucchyocean</groupId>
   <artifactId>lunachat-parent</artifactId>
-  <version>4.0.22-SNAPSHOT</version>
+  <version>4.0.37-SNAPSHOT</version>
   <packaging>pom</packaging>
   <name>LunaChat fork</name>
   <description>LunaChat Paper and Velocity integration platform</description>
   <url>https://github.com/noasaba/LunaChat</url>
+
+  <developers>
+    <developer>
+      <id>noasaba</id>
+      <name>NoaSaba / NanoSize</name>
+      <url>https://github.com/noasaba</url>
+      <roles>
+        <role>Additional developer</role>
+        <role>Maintainer</role>
+      </roles>
+    </developer>
+  </developers>
 
   <licenses>
     <license>
@@ -22,17 +34,19 @@
   <modules>
     <module>lunachat-api</module>
     <module>lunachat-core</module>
+    <module>lunachat-translation</module>
     <module>lunachat-api-testkit</module>
     <module>lunachat-paper</module>
     <module>lunachat-velocity</module>
+    <module>integration-tests/velocity-e2e-driver</module>
   </modules>
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>25</maven.compiler.release>
-    <lunachat.product.version>4.0.22-SNAPSHOT</lunachat.product.version>
-    <lunachat.api.version>1.0.0</lunachat.api.version>
-    <lunachat.wire.version>8</lunachat.wire.version>
+    <lunachat.product.version>4.0.37-SNAPSHOT</lunachat.product.version>
+    <lunachat.api.version>1.4.0</lunachat.api.version>
+    <lunachat.wire.version>17</lunachat.wire.version>
     <lunachat.config.schema>1</lunachat.config.schema>
     <lunachat.data.schema>1</lunachat.data.schema>
     <lunachat.velocity.config.version>2</lunachat.velocity.config.version>
@@ -50,6 +64,11 @@
       <dependency>
         <groupId>com.github.ucchyocean</groupId>
         <artifactId>lunachat-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.github.ucchyocean</groupId>
+        <artifactId>lunachat-translation</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

@@ -3,7 +3,7 @@ name: LunaChat
 main: com.github.ucchyocean.lc3.LunaChatBukkit
 version: ${project.version}
 api-version: '26.2'
-authors: [ucchy, YukiLeafX, LazyGon, tomo1560]
+authors: [ucchy, YukiLeafX, LazyGon, tomo1560, "NoaSaba / NanoSize"]
 description: ${project.description}
 softdepend: [Vault, dynmap, Multiverse-Core, mcMMO, DiscordSRV]
 
@@ -33,6 +33,13 @@ commands:
            /<command> unhide channel (channel) - remove the mute of the specified channel.
            /<command> unhide (player) - remove the mute of the specified player.
            /<command> unhide player (player) - remove the mute of the specified player.
+           /<command> ignore (player) - hide that player's chat from you.
+           /<command> ignore list - display players whose chat you hide.
+           /<command> unignore (player) - show that player's chat again.
+           /<command> admin ignore (player1) (player2) - hide player2's chat from player1.
+           /<command> admin unignore (player1) (player2) - show player2's chat to player1 again.
+           /<command> admin translate status - show this Paper server's translation provider readiness.
+           /<command> admin translate all on - enable translations for all network players.
            /<command> info [channel] - display the information of the channel.
            /<command> log [channel] [key=value...] - display the logs of the channel.
            /<command> create (channel) - create the channel.
@@ -40,6 +47,7 @@ commands:
            /<command> format [channel] (format...) - set the message format of the channel.
            /<command> moderator [channel] (player...) - set the specified player as the moderator.
            /<command> dictionary (add (word) (value)|remove (word)) - add/remove the word into the japanize dictionary.
+           /<command> translation phrase add|remove|list ... - manage exact translation phrases.
            /<command> option (key=value...) - set the options of the channel.
            /<command> template (number) (template...) - set the template of the message format.
            /<command> set default (player) [channel] - set the channel to which the specified player speaks to the specified channel.
@@ -120,6 +128,15 @@ permissions:
   lunachat.status:
     description: integration status command permission
     default: true
+  lunachat.locale:
+    description: choose the player's source and recipient translation language
+    default: true
+  lunachat.translate:
+    description: enable or disable received automatic translations
+    default: true
+  lunachat.ignore:
+    description: hide selected players' chat only for yourself
+    default: true
   lunachat.log:
     description: log command permission
     default: true
@@ -171,6 +188,9 @@ permissions:
       lunachat.unhide: true
       lunachat.info: true
       lunachat.status: true
+      lunachat.locale: true
+      lunachat.translate: true
+      lunachat.ignore: true
       lunachat.log: true
       lunachat.create: true
       lunachat.remove: true
@@ -237,11 +257,17 @@ permissions:
   lunachat-admin.dictionary:
     description: dictionary command permission
     default: op
+  lunachat-admin.translation:
+    description: translation administration and phrase command permission
+    default: op
   lunachat-admin.set:
     description: set command permission
     default: op
   lunachat-admin.reload:
     description: reload command permission
+    default: op
+  lunachat-admin.ignore:
+    description: manage another player's persistent chat ignore list
     default: op
   lunachat-admin.japanize-other:
     description: japanize other command permission
@@ -258,8 +284,10 @@ permissions:
       lunachat-admin.listen-all-channels: true
       lunachat-admin.template: true
       lunachat-admin.dictionary: true
+      lunachat-admin.translation: true
       lunachat-admin.set: true
       lunachat-admin.reload: true
+      lunachat-admin.ignore: true
       lunachat-admin.japanize-other: true
       lunachat-admin.force-invite: true
       lunachat-admin: true

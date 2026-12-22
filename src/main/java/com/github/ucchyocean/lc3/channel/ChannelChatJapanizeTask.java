@@ -46,7 +46,8 @@ public class ChannelChatJapanizeTask implements Runnable {
     public void run() {
         if ( task.runSync() ) {
             // チャンネルへ送信
-            channel.sendMessage(player, task.getResult(), lineFormat, true);
+            com.github.ucchyocean.lc3.integration.PaperIntegrationService.runWithoutTranslation(
+                    () -> channel.sendMessage(player, task.getResult(), lineFormat, true));
         }
     }
 }

@@ -15,6 +15,7 @@ enableChannelChat: true
 # You can set the priority of event processing.
 # Use this when it doesn't work well in combination with other plugins.
 # You can specify one of LOWEST, LOW, NORMAL, HIGH, HIGHEST.
+# On Paper, LOWEST and LOW run at NORMAL to let early chat moderation finish.
 # Leave the default HIGH if you're not sure.
 playerChatEventListenerPriority: 'HIGH'
 
@@ -124,6 +125,74 @@ integration:
   maxPending: 256
   dedupCapacity: 4096
 
+# Optional per-recipient chat translation. Provider calls run on Paper only.
+# API keys are read from the named environment variables and are never logged.
+translation:
+  enabled: false
+  # Allow variants on channels requested by an API-aware bridge (for example Discord).
+  # No mapping/demand means no external provider request; shared cache and per-Paper rate limit apply.
+  external:
+    enabled: false
+    target-language: ja
+  # Restrict source and recipient languages to control provider usage.
+  # BCP-47 tags; actual support depends on the provider. English/Japanese start enabled.
+  allowed-languages:
+    - en
+    - ja
+    # Uncomment only the additional languages you want to permit:
+    # - ko       # Korean
+    # - zh-Hans  # Simplified Chinese
+    # - zh-Hant  # Traditional Chinese
+    # - fr       # French
+    # - de       # German
+    # - es       # Spanish
+    # - pt-BR    # Brazilian Portuguese
+    # - ru       # Russian
+  provider: openai-compatible # deepl, google, openai, gemini, deepseek, ollama, openai-compatible
+  timeout-millis: 2000
+  maximum-message-length: 512
+  maximum-output-tokens: 512 # OpenAI-compatible providers; bounded to 1..8192
+  executor:
+    threads: 4
+    queue-capacity: 128
+    maximum-concurrent-requests: 4
+  cache:
+    enabled: true
+    storage: sqlite # sqlite (local to this Paper), mysql, or mariadb (shared across Papers)
+    maximum-size: 10000
+    maximum-text-length: 128 # longer messages are translated but not cached
+    expire-after-days: 1 # -1 disables age and capacity eviction; otherwise age starts at successful translation
+    mysql:
+      jdbc-url: jdbc:mariadb://127.0.0.1:3306/lunachat
+      username: lunachat
+      password-env: LUNACHAT_TRANSLATION_DB_PASSWORD
+      table-name: lunachat_translation_cache
+      pool-size: 8
+  rate-limit:
+    requests-per-minute: 30 # per Paper server; 0 disables the limit
+  providers:
+    deepl:
+      api-key-env: DEEPL_AUTH_KEY
+    google:
+      api-key-env: GOOGLE_TRANSLATE_API_KEY
+    openai:
+      api-key-env: OPENAI_API_KEY
+      model: gpt-4o-mini
+    gemini:
+      api-key-env: GEMINI_API_KEY
+      model: gemini-3.5-flash-lite
+    deepseek:
+      api-key-env: DEEPSEEK_API_KEY
+      model: deepseek-chat
+    ollama:
+      base-url: http://127.0.0.1:11434
+      model: ''
+    openai-compatible:
+      base-url: ''
+      api-key-env: ''
+      model: ''
+      output-token-parameter: max_tokens # or max_completion_tokens, depending on endpoint compatibility
+
 
 # -------------------- dynmap linkage setting --------------------
 
@@ -201,6 +270,8 @@ displayNormalChatOnConsole: true
 # none: No conversion.
 # kana: Kana conversion only.
 # GoogleIME: After converting kana, convert kanji using GoogleIME.
+# Japanize conversion is temporarily disabled by default. To re-enable it,
+# set this to kana or GoogleIME and set japanizePlayerDefault below to true.
 japanizeType: none
 
 # When converting kana or kanji,
@@ -228,7 +299,9 @@ japanizeIgnorePlayerName: true
 noneJapanizeMarker: '$'
 
 # Sets whether player's Japanize conversion on or off by default.
-japanizePlayerDefault: true
+# It is temporarily disabled by default; change this to true to re-enable it
+# after choosing kana or GoogleIME for japanizeType above.
+japanizePlayerDefault: false
 
 
 # -------------------- BungeeCord settings --------------------

@@ -16,6 +16,7 @@ enableChannelChat: true
 # イベント処理の優先度を設定できます。
 # 他のプラグインとの組み合わせでうまく動かないときに使用してください。
 # LOWEST, LOW, NORMAL, HIGH, HIGHEST のどれかを指定できます。
+# Paperでは発言制限の判定を先に行うため、LOWESTとLOWはNORMALとして動作します。
 playerChatEventListenerPriority: 'HIGHEST'
 
 
@@ -125,6 +126,65 @@ integration:
   maxPending: 256
   dedupCapacity: 4096
 
+# プレイヤーごとのlocaleを使う任意のチャット翻訳。Provider処理はPaperのみで実行します。
+# APIキーは指定した環境変数から読み込み、ログには出力しません。
+translation:
+  enabled: false
+  # 翻訳元・翻訳先を許可言語に限定して、Providerの利用量を制御します。
+  # BCP-47形式。実際の対応状況はProviderによります。初期状態は英語・日本語です。
+  allowed-languages:
+    - en
+    - ja
+    # 許可する言語だけコメントを外してください:
+    # - ko       # 韓国語
+    # - zh-Hans  # 中国語（簡体字）
+    # - zh-Hant  # 中国語（繁体字）
+    # - fr       # フランス語
+    # - de       # ドイツ語
+    # - es       # スペイン語
+    # - pt-BR    # ポルトガル語（ブラジル）
+    # - ru       # ロシア語
+  provider: openai-compatible # deepl, google, openai, gemini, deepseek, ollama, openai-compatible
+  timeout-millis: 2000
+  maximum-message-length: 512
+  executor:
+    threads: 4
+    queue-capacity: 128
+    maximum-concurrent-requests: 4
+  cache:
+    enabled: true
+    storage: sqlite # sqlite (Paperごと), mysql / mariadb (全Paperで共有)
+    maximum-size: 10000
+    maximum-text-length: 128 # 長文も翻訳されますがキャッシュには保存されません
+    expire-after-days: 1 # -1は保存期限と件数上限を無効化します
+    mysql:
+      jdbc-url: jdbc:mariadb://127.0.0.1:3306/lunachat
+      username: lunachat
+      password-env: LUNACHAT_TRANSLATION_DB_PASSWORD
+      table-name: lunachat_translation_cache
+      pool-size: 8
+  providers:
+    deepl:
+      api-key-env: DEEPL_AUTH_KEY
+    google:
+      api-key-env: GOOGLE_TRANSLATE_API_KEY
+    openai:
+      api-key-env: OPENAI_API_KEY
+      model: gpt-4o-mini
+    gemini:
+      api-key-env: GEMINI_API_KEY
+      model: gemini-3.5-flash-lite
+    deepseek:
+      api-key-env: DEEPSEEK_API_KEY
+      model: deepseek-chat
+    ollama:
+      base-url: http://127.0.0.1:11434
+      model: ''
+    openai-compatible:
+      base-url: ''
+      api-key-env: ''
+      model: ''
+
 
 # -------------------- dynmap連携設定 --------------------
 
@@ -205,7 +265,9 @@ displayNormalChatOnConsole: true
 # none      : 変換なし。
 # kana      : かな変換のみ。
 # GoogleIME : かな変換したのち、GoogleIMEを使って漢字変換する。
-japanizeType: GoogleIME
+# Japanize変換は一時的に既定で無効です。再有効化する場合は kana または
+# GoogleIME を設定し、下の japanizePlayerDefault を true にしてください。
+japanizeType: none
 
 # かな変換や漢字変換時に、
 # 変換結果を元の発言内容と合わせて1行で表示するか、
@@ -237,7 +299,8 @@ japanizeIgnorePlayerName: true
 noneJapanizeMarker: '$'
 
 # プレイヤーのJapanize変換を、デフォルトでオンにするかオフにするかを設定する。
-japanizePlayerDefault: true
+# 一時的に既定で無効にしています。上の japanizeType を設定した上で true にすると再有効化できます。
+japanizePlayerDefault: false
 
 
 # -------------------- BungeeCord設定 --------------------

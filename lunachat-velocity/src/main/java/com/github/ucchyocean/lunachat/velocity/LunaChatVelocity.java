@@ -31,12 +31,21 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 
-@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.22-SNAPSHOT",
+@Plugin(id = "lunachat", name = "LunaChat", version = "4.0.37-SNAPSHOT",
         dependencies = {@Dependency(id = "svsync", optional = true)},
-        description = "LunaChat network authority for Velocity 4.1")
+        description = "LunaChat network authority for Velocity 4.1",
+        url = "https://github.com/noasaba/LunaChat", authors = {"NoaSaba / NanoSize"})
 public final class LunaChatVelocity implements LunaChatApiProvider {
     public static final MinecraftChannelIdentifier CHANNEL = MinecraftChannelIdentifier.create(
             "lunachat", "network_v" + NetworkProtocol.VERSION);
+    private static final java.util.List<MinecraftChannelIdentifier> PREVIOUS_CHANNELS = java.util.List.of(
+            MinecraftChannelIdentifier.create("lunachat", "network_v16"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v15"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v14"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v13"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v12"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v11"),
+            MinecraftChannelIdentifier.create("lunachat", "network_v10"));
     private final ProxyServer proxy;
     private final Logger logger;
     private final Path dataDirectory;
@@ -50,6 +59,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
     private final Map<UUID, Long> connectionGenerations = new HashMap<>();
     private final VisibilityChangeValidator visibilityChangeValidator = new VisibilityChangeValidator();
     private boolean visibilityDrainScheduled;
+    private final java.util.concurrent.atomic.AtomicBoolean oldWireWarningLogged = new java.util.concurrent.atomic.AtomicBoolean();
 
     @Inject
     public LunaChatVelocity(ProxyServer proxy, Logger logger, @DataDirectory Path dataDirectory) {
@@ -60,29 +70,43 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
 
     @Subscribe
     public void onInitialize(ProxyInitializeEvent event) {
+        VelocityTranslationRuntime initialTranslation = null;
         try {
             Properties config = loadConfig();
             byte[] secret = resolveSecret(config);
+            initialTranslation = VelocityTranslationRuntime.load(dataDirectory, logger);
             int pending = VelocityNetworkConfig.bounded(config, "maxPending", 256);
             int receipts = VelocityNetworkConfig.bounded(config, "receiptCapacity", 4096);
             proxy.getChannelRegistrar().register(CHANNEL);
+            PREVIOUS_CHANNELS.forEach(proxy.getChannelRegistrar()::register);
             AuthorityChannelStore store = new AuthorityChannelStore(dataDirectory);
-            authority = new VelocityNetworkAuthority(proxy, logger, CHANNEL, store, secret, pending, receipts);
+            authority = new VelocityNetworkAuthority(proxy, logger, CHANNEL, store, secret, pending, receipts,
+                    initialTranslation);
             svsyncVisibility = SVSyncVisibilityIntegration.connect(proxy, logger, this::queueVisibilityChange).orElse(null);
             if (svsyncVisibility != null) presenceVisibilityProvider = player -> svsyncVisibility.visibility(player.getUniqueId());
             authority.setPresenceVisibilityProvider(presenceVisibilityProvider);
-            proxy.getCommandManager().register("lunachat", new VelocityAuthorityCommand(authority), "lcauthority");
+            VelocityAuthorityCommand.register(proxy.getCommandManager(), authority);
             networkTask = proxy.getScheduler().buildTask(this, this::tick).repeat(Duration.ofSeconds(1)).schedule();
             logger.info("LunaChat network authority ready (API {}, wire {}; older peers are rejected)",
                     authority.runtime().apiVersion(), NetworkProtocol.VERSION);
         } catch (Exception failure) {
             logger.error("LunaChat authority failed closed during initialization", failure);
+            VelocityNetworkAuthority partiallyStarted = authority;
             authority = null;
+            if (partiallyStarted != null) partiallyStarted.close();
+            if (partiallyStarted == null && initialTranslation != null) initialTranslation.close();
         }
     }
 
     @Subscribe
     public void onPluginMessage(PluginMessageEvent event) {
+        if (PREVIOUS_CHANNELS.contains(event.getIdentifier())) {
+            event.setResult(PluginMessageEvent.ForwardResult.handled());
+            if (oldWireWarningLogged.compareAndSet(false, true)) {
+                logger.warn("Rejected older LunaChat backend wire; wire 18 is required. Upgrade Paper and Velocity together.");
+            }
+            return;
+        }
         if (!CHANNEL.equals(event.getIdentifier())) return;
         VelocityNetworkAuthority current = authority;
         if (current == null) {
@@ -197,8 +221,9 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
             connectionGenerations.clear();
             visibilityDrainScheduled = false;
         }
-        proxy.getCommandManager().unregister("lunachat");
+        VelocityAuthorityCommand.unregister(proxy.getCommandManager());
         proxy.getChannelRegistrar().unregister(CHANNEL);
+        PREVIOUS_CHANNELS.forEach(proxy.getChannelRegistrar()::unregister);
     }
 
     @Override public Optional<LunaChatIntegrationApi> current() {
@@ -213,7 +238,7 @@ public final class LunaChatVelocity implements LunaChatApiProvider {
         return config;
     }
 
-    private static byte[] resolveSecret(Properties config) {
+    static byte[] resolveSecret(Properties config) {
         String sharePass = config.getProperty("sharePass", "").trim();
         if (!sharePass.isBlank()) return SharedPassphrase.derive(sharePass);
         byte[] legacy = Base64.getDecoder().decode(config.getProperty("sharedSecret", ""));

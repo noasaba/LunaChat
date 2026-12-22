@@ -7,4 +7,9 @@ import java.util.concurrent.CompletionStage;
 public interface ExternalDeliverySink {
     /** Commit to the bounded delivery pipeline; true does not mean every client rendered the message. */
     CompletionStage<AcceptedMessage> commit(AcceptedMessage proposedMessage);
+
+    /** Locale-aware form; the default preserves existing sink implementations. */
+    default CompletionStage<AcceptedMessage> commit(AcceptedMessage proposedMessage, String sourceLanguage) {
+        return commit(proposedMessage);
+    }
 }

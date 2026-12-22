@@ -53,6 +53,18 @@ public class LunaChatCommand {
         commands.add(new ModCommand());
         commands.add(new OptionCommand());
         commands.add(new TemplateCommand());
+        IgnoreCommand ignoreCommand = new IgnoreCommand(true);
+        IgnoreCommand unignoreCommand = new IgnoreCommand(false);
+        commands.add(ignoreCommand);
+        commands.add(unignoreCommand);
+        TranslationCommand translationCommand = new TranslationCommand();
+        commands.add(translationCommand);
+        LocaleCommand localeCommand = new LocaleCommand();
+        commands.add(localeCommand);
+        AdminIgnoreCommand adminIgnoreCommand = new AdminIgnoreCommand();
+        commands.add(adminIgnoreCommand);
+        TranslateCommand translateCommand = new TranslateCommand();
+        commands.add(translateCommand);
         commands.add(new SetCommand());
         helpCommand = new HelpCommand(commands);
         commands.add(helpCommand);
@@ -62,6 +74,12 @@ public class LunaChatCommand {
         commonCommands.add(new UnhideCommand());
         commonCommands.add(new DictionaryCommand());
         commonCommands.add(new DicCommand());
+        commonCommands.add(ignoreCommand);
+        commonCommands.add(unignoreCommand);
+        commonCommands.add(translationCommand);
+        commonCommands.add(localeCommand);
+        commonCommands.add(adminIgnoreCommand);
+        commonCommands.add(translateCommand);
         commonCommands.add(new ReloadCommand());
     }
 
@@ -73,6 +91,12 @@ public class LunaChatCommand {
      * @return 実行したかどうか（falseを返した場合、サーバーがUsageを表示する）
      */
     public boolean execute(ChannelMember sender, String label, String[] args) {
+
+        // Admin subcommands have distinct permission nodes, so dispatch them
+        // before the generic common-command permission check.
+        if (args.length >= 1 && args[0].equalsIgnoreCase("admin")) {
+            return AdminIgnoreCommand.run(sender, label, args);
+        }
 
         // チャンネルチャットが無効でも利用できるコマンドはここで処理する
         // （hide, unhide, dic, dictionary, reload）
@@ -140,6 +164,14 @@ public class LunaChatCommand {
      * @return 補完候補
      */
     public List<String> onTabComplete(ChannelMember sender, String label, String[] args) {
+        if (args.length == 1 && "admin".startsWith(args[0].toLowerCase(java.util.Locale.ROOT))
+                && (sender.hasPermission(AdminIgnoreCommand.PERMISSION_NODE)
+                    || sender.hasPermission(AdminTranslateCommand.PERMISSION_NODE))) {
+            return List.of("admin");
+        }
+        if (args.length >= 1 && args[0].equalsIgnoreCase("admin")) {
+            return AdminIgnoreCommand.tabComplete(sender, args);
+        }
         if ( args.length == 1 ) {
             // コマンド名で補完する
             String arg = args[0].toLowerCase();
@@ -151,7 +183,7 @@ public class LunaChatCommand {
                 }
             }
             for ( LunaChatSubCommand c : commonCommands ) {
-                if ( c.getCommandName().startsWith(arg) &&
+                if ( !commands.contains(c) && c.getCommandName().startsWith(arg) &&
                         sender.hasPermission(c.getPermissionNode()) ) {
                     coms.add(c.getCommandName());
                 }
@@ -217,6 +249,31 @@ public class LunaChatCommand {
             }
             if ( "channel".startsWith(arg) ) {
                 items.add("channel");
+            }
+            return items;
+
+        } else if ( args.length == 2 && args[0].equalsIgnoreCase("locale") ) {
+            ArrayList<String> items = new ArrayList<String>();
+            for (String value : List.of("reset", "auto")) {
+                if (value.startsWith(args[1].toLowerCase())) items.add(value);
+            }
+            for (var language : LunaChat.getPlugin().getLunaChatConfig().getTranslationAllowedLanguages()) {
+                if (language.value().toLowerCase().startsWith(args[1].toLowerCase())) {
+                    items.add(language.value());
+                }
+            }
+            return items;
+
+        } else if ( args.length == 2 && (args[0].equalsIgnoreCase("ignore")
+                || args[0].equalsIgnoreCase("unignore")) ) {
+            ArrayList<String> items = new ArrayList<>(getListPlayerNames(sender, args[1]));
+            if (args[0].equalsIgnoreCase("ignore") && "list".startsWith(args[1].toLowerCase())) items.add("list");
+            return items;
+
+        } else if ( args.length == 2 && args[0].equalsIgnoreCase("translate") ) {
+            ArrayList<String> items = new ArrayList<String>();
+            for (String value : List.of("on", "off", "status")) {
+                if (value.startsWith(args[1].toLowerCase())) items.add(value);
             }
             return items;
 

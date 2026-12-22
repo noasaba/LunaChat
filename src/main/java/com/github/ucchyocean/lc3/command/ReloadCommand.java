@@ -76,6 +76,10 @@ public class ReloadCommand extends LunaChatSubCommand {
 
         api.reloadAllData();
         config.reloadConfig(LunaChat.getDataFolder(), LunaChat.getPluginJarFile());
+        if (LunaChat.getPlugin() instanceof com.github.ucchyocean.lc3.LunaChatBukkit paper
+                && paper.getIntegrationService() != null) {
+            paper.getIntegrationService().reloadTranslation();
+        }
         Messages.initialize(new File(LunaChat.getDataFolder(), "messages"),
                 LunaChat.getPluginJarFile(), config.getLang());
         sender.sendMessage(Messages.cmdmsgReload());

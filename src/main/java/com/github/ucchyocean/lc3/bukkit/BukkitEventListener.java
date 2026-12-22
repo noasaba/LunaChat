@@ -22,6 +22,8 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import com.github.ucchyocean.lc3.bukkit.event.LunaChatBukkitPlayerSpeechEvent;
+import org.bukkit.plugin.PluginManager;
 
 import com.github.ucchyocean.lc3.LunaChat;
 import com.github.ucchyocean.lc3.LunaChatAPI;
@@ -36,6 +38,7 @@ import com.github.ucchyocean.lc3.member.ChannelMemberBukkit;
 import com.github.ucchyocean.lc3.member.ChannelMemberOther;
 import com.github.ucchyocean.lc3.member.ChannelMemberPlayer;
 import com.github.ucchyocean.lc3.messaging.BukkitChatMessage;
+import com.github.ucchyocean.lunachat.core.translation.SourceLanguageOverride;
 import com.github.ucchyocean.lc3.util.ClickableFormat;
 import com.github.ucchyocean.lc3.util.Utility;
 
@@ -49,59 +52,37 @@ import net.md_5.bungee.api.chat.TextComponent;
 public class BukkitEventListener implements Listener {
 
     private static final int MAX_LIST_ITEMS = 8;
+    static final List<EventPriority> CHAT_PRIORITIES = List.of(
+            EventPriority.LOWEST, EventPriority.LOW, EventPriority.NORMAL, EventPriority.HIGH, EventPriority.HIGHEST);
 
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.LOWEST, ignoreCancelled=true)
-    public void onAsyncPlayerChatLowest(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.LOWEST) ) {
-            processChatEvent(event);
+    public static void register(LunaChatBukkit plugin) {
+        PluginManager manager = plugin.getServer().getPluginManager();
+        BukkitEventListener listener = new BukkitEventListener();
+        manager.registerEvents(listener, plugin);
+
+        if (hasPaperChatApi(plugin.getClass().getClassLoader())) {
+            PaperChatListener.register(manager, plugin, listener);
+            return;
+        }
+        for (EventPriority priority : CHAT_PRIORITIES) {
+            manager.registerEvent(AsyncPlayerChatEvent.class, listener, priority, (ignored, event) -> {
+                if (configuredChatPriority() == priority) {
+                    listener.processChatEvent((AsyncPlayerChatEvent) event);
+                }
+            }, plugin, true);
         }
     }
 
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.LOW, ignoreCancelled=true)
-    public void onAsyncPlayerChatLow(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.LOW) ) {
-            processChatEvent(event);
-        }
+    static EventPriority configuredChatPriority() {
+        return EventPriority.valueOf(LunaChat.getConfig().getPlayerChatEventListenerPriority().name());
     }
 
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.NORMAL, ignoreCancelled=true)
-    public void onAsyncPlayerChatNormal(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.NORMAL) ) {
-            processChatEvent(event);
-        }
-    }
-
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.HIGH, ignoreCancelled=true)
-    public void onAsyncPlayerChatHigh(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.HIGH) ) {
-            processChatEvent(event);
-        }
-    }
-
-    /**
-     * プレイヤーがチャット発言したときに呼び出されるメソッド
-     * @param event
-     */
-    @EventHandler(priority=EventPriority.HIGHEST, ignoreCancelled=true)
-    public void onAsyncPlayerChatHighest(AsyncPlayerChatEvent event) {
-        if ( matchesEventPriority(EventPriority.HIGHEST) ) {
-            processChatEvent(event);
+    private static boolean hasPaperChatApi(ClassLoader loader) {
+        try {
+            Class.forName("io.papermc.paper.event.player.AsyncChatEvent", false, loader);
+            return true;
+        } catch (ClassNotFoundException unavailable) {
+            return false;
         }
     }
 
@@ -145,6 +126,10 @@ public class BukkitEventListener implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         Player player = event.getPlayer();
+        com.github.ucchyocean.lc3.command.DataMaps.clearPrivateReply(player.getUniqueId());
+        com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+        if (integration != null) integration.playerDisconnected(player.getUniqueId());
         String pname = player.getName();
 
         // お互いがオフラインになるPMチャンネルがある場合は
@@ -176,13 +161,46 @@ public class BukkitEventListener implements Listener {
      * プレイヤーのチャットごとに呼び出されるメソッド
      * @param event チャットイベント
      */
-    private void processChatEvent(AsyncPlayerChatEvent event) {
+    void processChatEvent(AsyncPlayerChatEvent event) {
+        if (LunaChatBukkitPlayerSpeechEvent.isDenied(event.getPlayer())) {
+            event.setCancelled(true);
+            return;
+        }
+
+        LunaChatConfig config = LunaChat.getConfig();
+        com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+        boolean legacyBungeePassThrough = shouldUseLegacyBungeePassThrough(config.isBungeePassThroughMode(),
+                integration != null && integration.isNetworkEdge());
+        if (!legacyBungeePassThrough) {
+            var parsed = SourceLanguageOverride.parse(event.getMessage(), config.getTranslationAllowedLanguages());
+            if (parsed.isPresent()) {
+                SourceLanguageOverride.ParsedMessage override = parsed.orElseThrow();
+                event.setMessage(override.text());
+                if (integration != null) {
+                    integration.withSourceLocale(override.sourceLanguage().value(),
+                            () -> processChatEventBody(event, legacyBungeePassThrough));
+                } else {
+                    processChatEventBody(event, legacyBungeePassThrough);
+                }
+                return;
+            }
+        }
+
+        processChatEventBody(event, legacyBungeePassThrough);
+    }
+
+    static boolean shouldUseLegacyBungeePassThrough(boolean configured, boolean networkEdge) {
+        return configured && !networkEdge;
+    }
+
+    private void processChatEventBody(AsyncPlayerChatEvent event, boolean legacyBungeePassThrough) {
 
         LunaChatConfig config = LunaChat.getConfig();
         LunaChatAPI api = LunaChat.getAPI();
 
         // Bungeeパススルーモードなら、メッセージを返送して終了する
-        if ( config.isBungeePassThroughMode() ) {
+        if ( legacyBungeePassThrough ) {
 
             // メッセージの返送
             ChannelMember member = ChannelMember.getChannelMember(event.getPlayer());
@@ -333,6 +351,9 @@ public class BukkitEventListener implements Listener {
                     event.getPlayer().hasPermission("lunachat.allowcc") ) {
                 message = Utility.replaceColorCodeOutsideUrls(message);
             }
+            String translationBody;
+            String japanizeTemplate = null;
+            String japanizeText = null;
 
             // hideされているプレイヤーを、recipientから抜く
             for ( ChannelMember cp : api.getHidelist(player) ) {
@@ -342,6 +363,14 @@ public class BukkitEventListener implements Listener {
                 }
             }
 
+            com.github.ucchyocean.lc3.integration.PaperIntegrationService integration =
+                    com.github.ucchyocean.lc3.integration.PaperIntegrationService.current();
+            if (integration != null) {
+                java.util.UUID senderId = event.getPlayer().getUniqueId();
+                event.getRecipients().removeIf(recipient -> integration.isPlayerIgnoring(
+                        recipient.getUniqueId(), senderId));
+            }
+
             // 一時的にJapanizeスキップ設定かどうかを確認する
             boolean skipJapanize = false;
             String marker = config.getNoneJapanizeMarker();
@@ -349,6 +378,7 @@ public class BukkitEventListener implements Listener {
                 skipJapanize = true;
                 message = message.substring(marker.length());
             }
+            translationBody = message;
 
             // 2byteコードを含む、または、半角カタカナのみなら、Japanize変換は行わない
             String kanaTemp = Utility.stripColorCode(message);
@@ -374,6 +404,8 @@ public class BukkitEventListener implements Listener {
                     if ( japanized != null ) {
                         String temp = taskFormat.replace("%msg", message);
                         message = temp.replace("%japanize", japanized);
+                        japanizeTemplate = taskFormat;
+                        japanizeText = japanized;
                     }
 
                 } else {
@@ -404,13 +436,19 @@ public class BukkitEventListener implements Listener {
                     format = ClickableFormat.makeFormat(f, ChannelMember.getChannelMember(event.getPlayer()));
                 }
 
-                // 発言内容の送信
+                BaseComponent[] comps;
+                String sourceLocale = chatSourceLocale(integration, event.getPlayer(), translationBody);
+                boolean translated = integration != null
+                        && integration.dispatchNormalTranslation(sourceLocale, translationBody,
+                                event.getRecipients(), format.toString(),
+                                event.getPlayer().getDisplayName(), true, japanizeTemplate, japanizeText,
+                                event.getPlayer().getUniqueId());
                 format.replace("%msg", message);
-                BaseComponent[] comps = format.makeTextComponent();
-                for ( Player recipient : event.getRecipients() ) {
-                    ChannelMember cm = ChannelMember.getChannelMember(recipient);
-                    if ( cm != null ) {
-                        cm.sendMessage(comps);
+                comps = format.makeTextComponent();
+                if (!translated) {
+                    for ( Player recipient : event.getRecipients() ) {
+                        ChannelMember cm = ChannelMember.getChannelMember(recipient);
+                        if ( cm != null ) cm.sendMessage(comps);
                     }
                 }
 
@@ -433,8 +471,16 @@ public class BukkitEventListener implements Listener {
                     event.setFormat(Utility.replaceColorCode(f));
                 }
 
+                String sourceLocale = chatSourceLocale(integration, event.getPlayer(), translationBody);
+                boolean translated = integration != null
+                        && integration.dispatchNormalTranslation(sourceLocale, translationBody,
+                                event.getRecipients(), event.getFormat(),
+                                event.getPlayer().getDisplayName(), false, japanizeTemplate, japanizeText,
+                                event.getPlayer().getUniqueId());
+                if (translated) event.setCancelled(true);
+
                 // 発言内容の設定
-                event.setMessage(message);
+                if (!translated) event.setMessage(message);
             }
 
             // ロギング
@@ -442,6 +488,15 @@ public class BukkitEventListener implements Listener {
 
             return;
         }
+    }
+
+    private static String chatSourceLocale(
+            com.github.ucchyocean.lc3.integration.PaperIntegrationService integration, Player player,
+            String message) {
+        String fallback = integration == null ? player.getLocale() : integration.playerLanguage(player);
+        String explicit = integration == null ? null : integration.currentSourceLocale();
+        return com.github.ucchyocean.lc3.integration.SourceLanguageSelection.resolve(explicit, message, fallback,
+                LunaChat.getConfig().getTranslationAllowedLanguages());
     }
 
     /**
@@ -604,16 +659,6 @@ public class BukkitEventListener implements Listener {
      */
     private void logNormalChat(String message, String player) {
         LunaChat.getNormalChatLogger().log(message, player);
-    }
-
-    /**
-     * 指定されたEventPriorityが、LunaChatConfigで指定されているEventPriorityと一致するかどうかを調べる
-     * @param priority
-     * @return 一致するかどうか
-     */
-    private boolean matchesEventPriority(EventPriority priority) {
-        String c = LunaChat.getConfig().getPlayerChatEventListenerPriority().name();
-        return c.equals(priority.name());
     }
 
     /**

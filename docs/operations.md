@@ -23,12 +23,12 @@ Migration preserves comments and unknown keys, creates a versioned backup,
 validates the complete result, and replaces the file atomically. Future config
 versions fail closed.
 
-Define channels once with Velocity commands before starting Papers:
+Define channels once with the Velocity `/lcv` command before starting Papers:
 
 ```text
-/lunachat create global true
-/lunachat setup global
-/lunachat list
+/lcv create global true
+/lcv setup global
+/lcv list
 ```
 
 `channels.properties` is machine-managed state at data schema 2, not operator
@@ -46,6 +46,10 @@ capabilities and refuse to start on `NETWORK_EDGE`.
 
 Paper registers `/lunachat` (aliases `/ch`, `/lc`), `/tell` (aliases `/msg`,
 `/message`, `/m`, `/t`), `/reply` (alias `/r`), and `/japanize` (alias `/jp`).
+Velocity administration uses `/lcv` (compatibility aliases `/lcauthority` and
+`/lca`) so it does not shadow Paper's `/lunachat` player commands. `/lcv reload`
+re-reads live translation settings and the shared phrase file; network transport
+changes still require a coordinated Velocity and Paper restart.
 `lunachat-admin` is the documented op-default bypass while channel chat is
 disabled; the granular `lunachat-admin.*` nodes remain unchanged.
 
@@ -64,6 +68,11 @@ disabled; the granular `lunachat-admin.*` nodes remain unchanged.
 - Passphrase mismatch/tamper/protocol/session mismatch: warning plus session removal.
 - Replay: debug/fine discard, session retained.
 - Queue/dedup full: explicit `OVER_CAPACITY` or warning; no unbounded growth.
+- Translation queue full: affected recipients still receive the original body immediately;
+  this overload fallback can overtake earlier messages waiting for translation.
+  If an outbound network publication bypasses the translation-order queue under
+  saturation, it may overtake messages already waiting for translation; check
+  the queue warning before investigating order.
 - Observer failure: isolated and never fails chat delivery.
 
 Monitor rejected frame counts, outbox-full warnings, API status/result codes,

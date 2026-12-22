@@ -1,4 +1,4 @@
-# Authority membership (4.0.21 / wire 8)
+# Authority membership (4.0.23 / wire 9)
 
 Status: implementation and automated-test candidate. Live two-Paper/Discord
 verification remains required before deployment.
@@ -11,11 +11,11 @@ ready`, create the canonical channel and settings before bringing Paper edges
 online:
 
 ```text
-/lunachat create global true
-/lunachat global global
-/lunachat default global
-/lunachat force global
-/lunachat list
+/lcv create global true
+/lcv global global
+/lcv default global
+/lcv force global
+/lcv list
 ```
 
 `create <name> [acceptsExternalMessages]`, `list`, `status`, `delete <name>`,
@@ -37,11 +37,23 @@ invalid/duplicate request leaves every Paper unchanged. The optional Paper
 description argument is not authority state and is therefore not persisted in
 network mode.
 
-Every `/lunachat` subcommand, including `list`, requires Velocity permission
-`lunachat.admin`; the Velocity console is always allowed. Under systemd, grant
-that permission through LuckPerms (or another Velocity permission provider),
-for example `lp user <player> permission set lunachat.admin true`, then run
-the command in-game. Do not depend on systemd standard input for administration.
+Velocity administration uses `/lcv` (compatibility aliases `/lcauthority` and
+`/lca`), not `/lunachat`; this keeps the proxy command from shadowing Paper's
+player-facing `/lunachat` commands such as `ignore`, `locale`, and `create`.
+`/lcv` subcommands
+require Velocity permission `lunachat.admin`; the Velocity console is always
+allowed. Under systemd, grant that permission through LuckPerms (or another
+Velocity permission provider), for example
+`lp user <player> permission set lunachat.admin true`, then run
+`/lcv status` in-game. Do not depend on systemd standard input for
+administration.
+
+`/lcv reload` reloads translation provider, API-key, limit, executor and cache
+settings from `translation.properties`, plus `translation-phrases.properties`.
+Changes to `network.properties` transport settings are detected but are not
+applied live; restart Velocity and every Paper backend together to preserve
+authenticated sessions and queue consistency. Invalid replacements keep the
+active settings.
 
 Paper network edges ignore their local `globalChannel` and `forceJoinChannels`.
 They wait for the authenticated catalog STATE, then apply Velocity defaults to
@@ -111,7 +123,7 @@ It refuses overwriting its output and never modifies the source. It imports one
 selected Paper only; it never unions another backend. Review the output before
 installation. Place it
 beside Velocity's `channels.properties` BEFORE the first wire-6 startup.
-Update all Paper and Velocity JARs together; wire 8 is incompatible with earlier wires.
+Update all Paper and Velocity JARs together; wire 9 is incompatible with earlier wires.
 
 On the first start only, Velocity consumes the seed and creates the durable
 state. A present state file always takes precedence, even if corrupt (startup
@@ -133,7 +145,7 @@ Restore catalog and membership from the same coordinated backup for rollback.
 - Paper rejects option, moderator, ban/pardon and mute/unmute changes for a
   replicated channel. Use the Velocity-only policy file above, then restart
   the authority; accepting a local Paper edit would create a security split.
-- Public integration API is 1.0.0; no SVSync, SuperVanish or LunaBridge
+- Public integration API is 1.3.0; no SVSync, SuperVanish or LunaBridge
   dependency is added. Paper `Player#canSee()` logic remains unchanged.
 - Automated delivery tests run the real public external API, BukkitChannel and
   modern/legacy event adapters against simulated local Bukkit players. They

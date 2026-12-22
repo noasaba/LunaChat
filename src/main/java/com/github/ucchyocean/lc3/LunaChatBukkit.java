@@ -141,7 +141,7 @@ public class LunaChatBukkit extends JavaPlugin implements PluginInterface {
         }
 
         // リスナーの登録
-        getServer().getPluginManager().registerEvents(new BukkitEventListener(), this);
+        BukkitEventListener.register(this);
 
         // コマンドの登録
         lunachatCommand = new LunaChatCommand();

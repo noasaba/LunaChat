@@ -1,0 +1,9 @@
+# Exact translations are checked before the provider cache/API.
+# This file is independent of LunaChat's runtime data and is safe to edit by hand.
+# Match is case-sensitive after trimming, NFC normalization, and newline normalization.
+phrases:
+  # Example: save provider tokens for a phrase that is used often.
+  # - source: en
+  #   text: hi
+  #   target: ja
+  #   translation: こんにちは
