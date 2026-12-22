@@ -142,7 +142,9 @@ Wire 17 adds authenticated, bounded Paper-to-Velocity translation request/result
 frames. Requests identify the local recipient (or an external-translation channel),
 and Velocity rechecks the recipient's current backend, saved translation setting,
 effective locale, language allowlist, and external demand before calling a provider.
-Paper and Velocity must be upgraded together; wire 16 and older peers are rejected.
+Wire 18 adds acknowledged presence-directory resynchronization and distinguishes
+ordinary STATE heartbeats from presence-directory rebuilds.
+Paper and Velocity must be upgraded together; wire 17 and older peers are rejected.
 Network-mode provider credentials, rate limits, and the SQLite/MariaDB/MySQL
 result cache now belong to the Velocity process. Standalone Paper translation is
 unchanged. See `velocity-translation-migration.md` before rollout.
