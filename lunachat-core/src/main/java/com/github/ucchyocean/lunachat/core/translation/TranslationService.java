@@ -99,6 +99,9 @@ public final class TranslationService implements AutoCloseable {
     private final ThreadPoolExecutor executor;
     private final Semaphore concurrency;
     private final ConcurrentHashMap<Key, Flight> inFlight = new ConcurrentHashMap<>();
+    // Only a synchronous callback on this thread may reuse a just-completed result.
+    private record Completion(Key key, Outcome outcome) {}
+    private final ThreadLocal<Completion> completing = new ThreadLocal<>();
     private final ScheduledThreadPoolExecutor deadlineExecutor;
     private final ScheduledThreadPoolExecutor cacheMaintenanceExecutor;
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -181,21 +184,18 @@ public final class TranslationService implements AutoCloseable {
             if (closed.get() || !accepting.get()) {
                 return fallback(request.text(), TranslationResult.Status.FALLBACK_CLOSED);
             }
+            Completion callback = completing.get();
+            if (callback != null && callback.key().equals(key)) {
+                return CompletableFuture.completedFuture(TranslationResult.translated(callback.outcome().text()));
+            }
             long timeoutNanos = config.timeout().toNanos();
             Flight flight = new Flight(System.nanoTime() + timeoutNanos);
             Flight existing = inFlight.putIfAbsent(key, flight);
             if (existing != null) {
-                Outcome completed = existing.result.getNow(null);
-                if (completed != null && !completed.translated()) {
-                    // A provider failure is not a cache entry. A caller can wake as soon as
-                    // result.complete() runs, before the worker's finally block removes this
-                    // flight; let that immediate retry start a fresh provider attempt. Keep
-                    // successful flights visible through completion callbacks so duplicate
-                    // requests still coalesce even when the message is too long to cache.
-                    inFlight.remove(key, existing);
-                    existing = inFlight.putIfAbsent(key, flight);
-                }
-                if (existing != null) return forRequest(existing.result, request.text());
+                if (!existing.result.isDone()) return forRequest(existing.result, request.text());
+                // A caller can resume after join() before the worker's finally block runs.
+                // A completed flight must never bypass cache confirmation for a new post.
+                inFlight.put(key, flight);
             }
 
             TranslationRequest normalizedRequest = new TranslationRequest(normalized, request.sourceLanguage(),
@@ -292,29 +292,41 @@ public final class TranslationService implements AutoCloseable {
             finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_OVERLOADED));
             return;
         }
+        Outcome outcome;
+        try {
+            outcome = requestTranslation(request, flight, cacheKey, cacheable);
+        } finally {
+            // A completion can immediately trigger a new request with a single permit.
+            concurrency.release();
+        }
+        if (outcome != null) finish(key, flight, outcome);
+    }
+
+    private Outcome requestTranslation(TranslationRequest request, Flight flight,
+            TranslationCache.Key cacheKey, boolean cacheable) {
         try {
             TranslationResult.Status rejection = admissionRejection();
-            if (rejection != null) {
-                finish(key, flight, new Outcome(null, rejection));
-                return;
-            }
+            if (rejection != null) return new Outcome(null, rejection);
             CompletionStage<String> stage = provider.translate(request);
             if (stage == null) throw new IllegalStateException("provider returned null stage");
             String translated;
             try {
                 long remainingNanos = flight.deadlineNanos - System.nanoTime();
-                if (remainingNanos <= 0L) return;
+                if (remainingNanos <= 0L) {
+                    stage.toCompletableFuture().cancel(true);
+                    recordFailure();
+                    return new Outcome(null, TranslationResult.Status.FALLBACK_TIMEOUT);
+                }
                 translated = stage.toCompletableFuture().get(remainingNanos, TimeUnit.NANOSECONDS);
             } catch (TimeoutException timeout) {
                 stage.toCompletableFuture().cancel(true);
                 recordFailure();
-                finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_TIMEOUT));
-                return;
+                return new Outcome(null, TranslationResult.Status.FALLBACK_TIMEOUT);
             } catch (InterruptedException interrupted) {
                 stage.toCompletableFuture().cancel(true);
                 throw interrupted;
             }
-            if (flight.result.isDone()) return;
+            if (flight.result.isDone()) return null;
             if (translated == null || normalize(translated).isEmpty()) {
                 throw new IllegalStateException("provider returned an empty translation");
             }
@@ -328,17 +340,15 @@ public final class TranslationService implements AutoCloseable {
             }
             // The independent deadline task completes the request if a cache write stalls.
             // Do not replace that timeout with a late result after the write eventually returns.
-            finish(key, flight, new Outcome(translated, TranslationResult.Status.TRANSLATED));
+            return new Outcome(translated, TranslationResult.Status.TRANSLATED);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             recordFailure();
-            finish(key, flight, new Outcome(null, closed.get()
-                    ? TranslationResult.Status.FALLBACK_CLOSED : TranslationResult.Status.FALLBACK_PROVIDER_ERROR));
+            return new Outcome(null, closed.get()
+                    ? TranslationResult.Status.FALLBACK_CLOSED : TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
         } catch (Throwable error) {
             recordFailure();
-            finish(key, flight, new Outcome(null, TranslationResult.Status.FALLBACK_PROVIDER_ERROR));
-        } finally {
-            concurrency.release();
+            return new Outcome(null, TranslationResult.Status.FALLBACK_PROVIDER_ERROR);
         }
     }
 
@@ -384,7 +394,19 @@ public final class TranslationService implements AutoCloseable {
     }
 
     private boolean finish(Key key, Flight flight, Outcome outcome) {
-        boolean completed = flight.result.complete(outcome);
+        boolean completed;
+        if (outcome.translated()) {
+            Completion previous = completing.get();
+            completing.set(new Completion(key, outcome));
+            try {
+                completed = flight.result.complete(outcome);
+            } finally {
+                if (previous == null) completing.remove();
+                else completing.set(previous);
+            }
+        } else {
+            completed = flight.result.complete(outcome);
+        }
         if (completed) {
             ScheduledFuture<?> deadlineTask = flight.deadlineTask;
             if (deadlineTask != null) deadlineTask.cancel(false);

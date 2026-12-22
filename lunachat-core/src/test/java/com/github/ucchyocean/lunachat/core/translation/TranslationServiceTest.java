@@ -248,6 +248,35 @@ class TranslationServiceTest {
     }
 
     @Test
+    void separatePostDuringCompletionMustRevalidateUnconfirmedTranslation() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        CompletableFuture<String> firstResult = new CompletableFuture<>();
+        CountDownLatch inCallback = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        TranslationService.Config singlePermit = new TranslationService.Config(8, Duration.ofMinutes(5),
+                Duration.ofSeconds(3), 2, 8, 1, 0, 5, Duration.ofSeconds(1));
+        try (TranslationService service = new TranslationService(request ->
+                calls.incrementAndGet() == 1 ? firstResult : CompletableFuture.completedFuture("こんにちは"),
+                singlePermit)) {
+            TranslationRequest post = request("hi", EN, JA);
+            CompletableFuture<TranslationResult> first = service.translate(post);
+            first.thenRun(() -> {
+                inCallback.countDown();
+                awaitIgnoringInterrupt(release);
+            });
+            firstResult.complete("ご飯");
+            try {
+                assertTrue(inCallback.await(2, TimeUnit.SECONDS));
+                assertEquals("ご飯", first.join().text());
+                assertEquals("こんにちは", service.translate(post).get(2, TimeUnit.SECONDS).text());
+                assertEquals(2, calls.get());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
     void completionCallbacksCannotReopenAnUncachedRequestBeforeFlightIsRemoved() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         CompletableFuture<String> firstProviderResult = new CompletableFuture<>();

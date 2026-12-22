@@ -4,7 +4,7 @@ The independently managed versions are:
 
 | Surface | Current | Rule |
 | --- | --- | --- |
-| Product/plugins | `4.0.38-SNAPSHOT` | SemVer; Paper/Velocity released together |
+| Product/plugins | `4.0.39-SNAPSHOT` | SemVer; Paper/Velocity released together |
 | Public Integration API | `1.4.0` | SemVer and binary compatibility within a major |
 | LCN wire | `18` | exact match; mixed incompatible versions fail closed |
 | Velocity network config | `2` | sequential, line-preserving migration; reject future version |
