@@ -4,7 +4,6 @@ import com.github.ucchyocean.lunachat.api.SourceLanguageDetector;
 import com.github.ucchyocean.lunachat.core.translation.LanguageTag;
 
 import java.util.Collection;
-import java.util.Locale;
 
 /** Resolves one message's source without changing the player's saved language preference. */
 public final class SourceLanguageSelection {
@@ -25,13 +24,6 @@ public final class SourceLanguageSelection {
     }
 
     private static boolean isAllowed(String detected, Collection<LanguageTag> allowedLanguages) {
-        if (allowedLanguages == null || allowedLanguages.isEmpty()) return false;
-        Locale detectedLocale = Locale.forLanguageTag(detected);
-        return allowedLanguages.stream().anyMatch(allowed -> {
-            Locale allowedLocale = Locale.forLanguageTag(allowed.value());
-            return detectedLocale.getLanguage().equalsIgnoreCase(allowedLocale.getLanguage())
-                    && (detectedLocale.getScript().isEmpty() || allowedLocale.getScript().isEmpty()
-                            || detectedLocale.getScript().equalsIgnoreCase(allowedLocale.getScript()));
-        });
+        return LanguageTag.matchAllowed(LanguageTag.parse(detected).orElse(null), allowedLanguages).isPresent();
     }
 }

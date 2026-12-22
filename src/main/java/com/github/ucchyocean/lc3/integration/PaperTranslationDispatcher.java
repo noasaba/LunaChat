@@ -899,9 +899,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     private static LanguageTag matchAllowedLanguage(LanguageTag selected, List<LanguageTag> allowedLanguages) {
-        return allowedLanguages.stream().filter(selected::equals).findFirst()
-                .orElseGet(() -> allowedLanguages.stream()
-                        .filter(allowed -> sameLanguage(selected, allowed)).findFirst().orElse(null));
+        return LanguageTag.matchAllowed(selected, allowedLanguages).orElse(null);
     }
 
     static LanguageTag sourceLanguage(String locale) {
@@ -915,11 +913,7 @@ final class PaperTranslationDispatcher implements AutoCloseable {
     }
 
     static boolean sameLanguage(LanguageTag first, LanguageTag second) {
-        java.util.Locale source = java.util.Locale.forLanguageTag(first.value());
-        java.util.Locale target = java.util.Locale.forLanguageTag(second.value());
-        return source.getLanguage().equalsIgnoreCase(target.getLanguage())
-                && (source.getScript().isEmpty() || target.getScript().isEmpty()
-                        || source.getScript().equalsIgnoreCase(target.getScript()));
+        return LanguageTag.sameLanguage(first, second);
     }
 
     static String translatedDisplay(TranslationResult result, String original) {

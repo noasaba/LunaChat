@@ -138,9 +138,16 @@ operation; direct REST adapters keep Velocity free of translation libraries.
 - When one-line Japanize is enabled, translation mode sends the translated
   primary body separately and keeps the Japanize companion as its own
   untranslated supplementary line.
-- Unless overridden, a player's source locale is read from that player's
-  Minecraft client locale when they send a message. Each recipient's current
-  client locale selects the target language.
+- A player's saved `/lc locale` choice, or their Minecraft client locale when
+  unset, is the default language for both their outgoing messages and incoming
+  translations. For each outgoing message, LunaChat also runs a local,
+  deterministic detector: confident English/Japanese text can override that
+  message's source language when the detected language is allowed, without
+  changing the saved preference. Ambiguous, very short, unsupported, or
+  disallowed text falls back to the player's default. This
+  detector currently recognizes English and Japanese only; other configured
+  languages use the default or an explicit `!<language>` message prefix. It
+  does not call a translation provider to detect language.
 - Players can use `/lc locale <language>` to set a BCP-47 locale (for example,
   `en` or `zh-Hant`). That selection is used both as the player's outgoing
   source language and as the target language for messages delivered to them.
@@ -150,6 +157,9 @@ operation; direct REST adapters keep Velocity free of translation libraries.
   Velocity's `allowed-languages` (network mode) are accepted or sent to a
   provider; if a client's source/target language is not allowed,
   translation is skipped. The defaults are English (`en`) and Japanese (`ja`).
+  A base tag such as `ja` can select a single configured regional variant such
+  as `ja-JP`; a generic tag is rejected when the allow-list contains conflicting
+  script variants such as both `zh-Hans` and `zh-Hant`.
   Common additional BCP-47 candidates are `ko`, `zh-Hans`, `zh-Hant`, `fr`,
   `de`, `es`, `pt-BR`, and `ru`; actual language support depends on the chosen
   provider. Add only languages you intend to permit, since each distinct

@@ -704,11 +704,7 @@ final class VelocityNetworkAuthority implements AutoCloseable {
     }
 
     private static boolean sameLanguage(LanguageTag first, LanguageTag second) {
-        java.util.Locale a = java.util.Locale.forLanguageTag(first.value());
-        java.util.Locale b = java.util.Locale.forLanguageTag(second.value());
-        return a.getLanguage().equalsIgnoreCase(b.getLanguage())
-                && (a.getScript().isEmpty() || b.getScript().isEmpty()
-                        || a.getScript().equalsIgnoreCase(b.getScript()));
+        return LanguageTag.sameLanguage(first, second);
     }
 
     private boolean externalTranslationDemanded(com.github.ucchyocean.lunachat.api.ChannelId channel,

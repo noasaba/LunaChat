@@ -349,11 +349,7 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     }
     int maximumMessageLength() { return config.maximumMessageLength(); }
     LanguageTag resolveAllowedLanguage(LanguageTag language) {
-        if (language == null) return null;
-        List<LanguageTag> allowedLanguages = config.allowedLanguages();
-        return allowedLanguages.stream().filter(language::equals).findFirst()
-                .orElseGet(() -> allowedLanguages.stream()
-                        .filter(allowed -> sameLanguage(allowed, language)).findFirst().orElse(null));
+        return LanguageTag.matchAllowed(language, config.allowedLanguages()).orElse(null);
     }
     TranslationResult.Status unavailableStatus() {
         return status.startsWith("unavailable") ? TranslationResult.Status.FALLBACK_CACHE_UNAVAILABLE
@@ -422,10 +418,6 @@ final class VelocityTranslationRuntime implements AutoCloseable {
     @Override public void close() { if (service != null) service.close(); }
 
     private static boolean sameLanguage(LanguageTag first, LanguageTag second) {
-        Locale a = Locale.forLanguageTag(first.value());
-        Locale b = Locale.forLanguageTag(second.value());
-        return a.getLanguage().equalsIgnoreCase(b.getLanguage())
-                && (a.getScript().isEmpty() || b.getScript().isEmpty()
-                        || a.getScript().equalsIgnoreCase(b.getScript()));
+        return LanguageTag.sameLanguage(first, second);
     }
 }

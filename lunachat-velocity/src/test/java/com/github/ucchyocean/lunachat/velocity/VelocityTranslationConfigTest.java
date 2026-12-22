@@ -63,4 +63,22 @@ class VelocityTranslationConfigTest {
             runtime.close();
         }
     }
+
+    @Test void authorityResolvesBaseAliasesAndRejectsAmbiguousScriptTags() throws Exception {
+        Files.writeString(directory.resolve("translation.properties"), """
+                enabled=false
+                allowed-languages=ja-JP,zh-Hans,zh-Hant
+                """);
+
+        var runtime = VelocityTranslationRuntime.load(directory,
+                org.slf4j.LoggerFactory.getLogger(getClass()));
+        try {
+            assertEquals(com.github.ucchyocean.lunachat.core.translation.LanguageTag.of("ja-JP"),
+                    runtime.resolveAllowedLanguage(com.github.ucchyocean.lunachat.core.translation.LanguageTag.of("ja")));
+            assertNull(runtime.resolveAllowedLanguage(
+                    com.github.ucchyocean.lunachat.core.translation.LanguageTag.of("zh")));
+        } finally {
+            runtime.close();
+        }
+    }
 }

@@ -378,6 +378,11 @@ public final class PaperIntegrationService {
                 : plugin.getLunaChatConfig().getTranslationAllowedLanguages();
     }
 
+    /** Resolves a user-supplied alias to the canonical configured translation language. */
+    public Optional<LanguageTag> matchTranslationLanguage(LanguageTag requested) {
+        return LanguageTag.matchAllowed(requested, translationAllowedLanguages());
+    }
+
     public boolean isPlayerTranslationEnabled(UUID playerId) {
         return translationPreferences.isTranslationEnabled(playerId);
     }

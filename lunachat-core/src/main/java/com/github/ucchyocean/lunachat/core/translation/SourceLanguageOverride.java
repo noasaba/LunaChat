@@ -2,7 +2,6 @@ package com.github.ucchyocean.lunachat.core.translation;
 
 import java.util.Collection;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 
 /** Parses an optional one-message source-language prefix such as {@code !en hello}. */
@@ -41,29 +40,17 @@ public final class SourceLanguageOverride {
         // Locale-style underscores are accepted by some Minecraft APIs but are not BCP-47 syntax.
         if (rawTag.indexOf('_') >= 0) return Optional.empty();
         LanguageTag language = LanguageTag.parse(rawTag).orElse(null);
-        if (!isAllowed(language, allowedLanguages)) {
+        LanguageTag allowedLanguage = LanguageTag.matchAllowed(language, allowedLanguages).orElse(null);
+        if (allowedLanguage == null) {
             language = LanguageTag.fromMinecraftLocale(rawTag).orElse(language);
+            allowedLanguage = LanguageTag.matchAllowed(language, allowedLanguages).orElse(null);
         }
-        if (!isAllowed(language, allowedLanguages)) return Optional.empty();
+        if (allowedLanguage == null) return Optional.empty();
 
         int textStart = separator;
         while (textStart < message.length() && Character.isWhitespace(message.charAt(textStart))) textStart++;
         if (textStart == message.length()) return Optional.empty();
-        return Optional.of(new ParsedMessage(language, message.substring(textStart)));
-    }
-
-    private static boolean sameLanguage(LanguageTag first, LanguageTag second) {
-        if (second == null) return false;
-        Locale requested = Locale.forLanguageTag(first.value());
-        Locale allowed = Locale.forLanguageTag(second.value());
-        if (!requested.getLanguage().equalsIgnoreCase(allowed.getLanguage())) return false;
-        if (allowed.getScript().isEmpty() && allowed.getCountry().isEmpty()) return true;
-        return requested.toLanguageTag().equalsIgnoreCase(allowed.toLanguageTag());
-    }
-
-    private static boolean isAllowed(LanguageTag language, Collection<LanguageTag> allowedLanguages) {
-        return language != null && allowedLanguages.stream()
-                .anyMatch(allowed -> sameLanguage(language, allowed));
+        return Optional.of(new ParsedMessage(allowedLanguage, message.substring(textStart)));
     }
 
     /** Uses a one-message explicit source before the sender's saved/client language. */

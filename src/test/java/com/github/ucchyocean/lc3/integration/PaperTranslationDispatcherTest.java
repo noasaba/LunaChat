@@ -609,6 +609,14 @@ public class PaperTranslationDispatcherTest {
     }
 
     @Test
+    public void localeAliasesResolveToOneConfiguredVariantWithoutGuessingConflictingScripts() {
+        assertEquals(LanguageTag.of("ja-JP"), PaperTranslationDispatcher.selectedLanguage(
+                java.util.Optional.empty(), "ja_jp", List.of(LanguageTag.of("ja-JP"))));
+        assertNull(PaperTranslationDispatcher.selectedLanguage(java.util.Optional.empty(), "zh",
+                List.of(LanguageTag.of("zh-Hans"), LanguageTag.of("zh-Hant"))));
+    }
+
+    @Test
     public void allowedLanguageListDefaultsToEnglishAndJapaneseAndBlocksOtherApiTargets() throws Exception {
         Files.writeString(temporary.getRoot().toPath().resolve("config.yml"),
                 "translation:\n  maximum-message-length: 512\nngword: []\n");
