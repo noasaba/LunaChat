@@ -17,12 +17,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      - name: Build and verify Paper artifacts
+      - name: Build and verify Paper and Velocity artifacts
         run: |
           set -euo pipefail
           rm -rf -- .gradle
           echo '<settings><mirrors><mirror><id>central-google</id><url>https://maven-central.storage-download.googleapis.com/maven2</url><mirrorOf>central</mirrorOf></mirror></mirrors></settings>' > "$RUNNER_TEMP/settings.xml"
-          mvn -s "$RUNNER_TEMP/settings.xml" -B -ntp -pl lunachat-paper -am clean verify
+          mvn -s "$RUNNER_TEMP/settings.xml" -B -ntp -pl lunachat-paper,lunachat-velocity -am clean verify
           mkdir ci-output
           python3 - <<'PY'
           from pathlib import Path
@@ -42,9 +42,26 @@ jobs:
                   raise SystemExit('Unexpected plugin identity or version')
           shutil.copyfile(jars[0], 'ci-output/LunaChat.jar')
           Path('ci-output/LunaChat.version').write_text(version)
+          import json
+          velocity, = [p for p in Path('.').glob('lunachat-velocity/target/LunaChat-Velocity.jar')
+                       if not p.name.endswith(('-internal.jar', '-sources.jar', '-javadoc.jar'))]
+          with ZipFile(velocity) as jar:
+              if jar.testzip() or jar.namelist().count('velocity-plugin.json') != 1:
+                  raise SystemExit('Invalid Velocity JAR')
+              meta = json.loads(jar.read('velocity-plugin.json'))
+              if meta['id'] != 'lunachat' or meta['version'] != version or meta['main'].replace('.', '/') + '.class' not in jar.namelist():
+                  raise SystemExit('Velocity identity or version mismatch')
+          Path('ci-velocity').mkdir()
+          shutil.copyfile(velocity, 'ci-velocity/LunaChat-Velocity.jar')
+          Path('ci-velocity/LunaChat-Velocity.version').write_text(version)
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: paper-plugins
           path: ci-output/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: velocity-plugins
+          path: ci-velocity/
           if-no-files-found: error
